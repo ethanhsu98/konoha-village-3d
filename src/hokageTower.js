@@ -432,16 +432,40 @@ export function createHokageTower(scene) {
     );
   }
 
-  // Upper drum recessed window bays (skip the front +Z plaque sector)
+  // Upper drum recessed framed windows with cream (#DFD5C3) wooden mullions & thin sills (skip front +Z plaque sector)
   for (let i = 0; i < 12; i++) {
     const ang = (i / 12) * Math.PI * 2;
     if (Math.cos(ang) > 0.85) continue;
-    const wx = Math.sin(ang) * (upperR + 0.04);
-    const wz = Math.cos(ang) * (upperR + 0.04);
+    const g = new THREE.Group();
+    g.rotation.y = ang;
     const wy = drumBaseY + upperH * 0.55;
-    addPart(new THREE.BoxGeometry(1.48, 1.9, 0.18), darkTimberMat, [wx, wy, wz], [0, ang, 0], false, true);
-    addPart(new THREE.BoxGeometry(1.24, 1.62, 0.22), windowMat, [wx, wy, wz], [0, ang, 0], false, false);
-    addPart(new THREE.BoxGeometry(0.08, 1.62, 0.26), stuccoMat, [wx, wy, wz], [0, ang, 0], false, false);
+    const wr = upperR + 0.04;
+
+    const pushLocal = (geo, mat, lx, ly, lz, cast = false, receive = true) => {
+      const m = new THREE.Mesh(geo, mat);
+      m.position.set(lx, ly, lz);
+      m.castShadow = cast;
+      m.receiveShadow = receive;
+      g.add(m);
+    };
+
+    // Dark recessed reveal casing backing
+    pushLocal(new THREE.BoxGeometry(1.56, 2.0, 0.16), darkTimberMat, 0, wy, wr - 0.02);
+    // Recessed dark glass pane
+    pushLocal(new THREE.BoxGeometry(1.3, 1.72, 0.16), windowMat, 0, wy, wr + 0.04, false, false);
+    // Cream (#DFD5C3) outer wooden window casing (top, bottom, left, right)
+    pushLocal(new THREE.BoxGeometry(1.56, 0.14, 0.24), stuccoMat, 0, wy + 0.93, wr + 0.06);
+    pushLocal(new THREE.BoxGeometry(1.56, 0.14, 0.24), stuccoMat, 0, wy - 0.93, wr + 0.06);
+    pushLocal(new THREE.BoxGeometry(0.13, 1.78, 0.24), stuccoMat, -0.71, wy, wr + 0.06);
+    pushLocal(new THREE.BoxGeometry(0.13, 1.78, 0.24), stuccoMat, 0.71, wy, wr + 0.06);
+    // Cream (#DFD5C3) cross wooden mullions (vertical + horizontal muntin bars)
+    pushLocal(new THREE.BoxGeometry(0.09, 1.74, 0.22), stuccoMat, 0, wy, wr + 0.08, false, false);
+    pushLocal(new THREE.BoxGeometry(1.32, 0.09, 0.22), stuccoMat, 0, wy + 0.08, wr + 0.08, false, false);
+    // Thin projecting dark timber sill & header lintel
+    pushLocal(new THREE.BoxGeometry(1.76, 0.12, 0.34), darkTimberMat, 0, wy - 1.04, wr + 0.1);
+    pushLocal(new THREE.BoxGeometry(1.72, 0.1, 0.28), darkTimberMat, 0, wy + 1.04, wr + 0.08);
+
+    raw.add(g);
   }
 
   // Upper terracotta eave collar & stepped flat parapet roof cap

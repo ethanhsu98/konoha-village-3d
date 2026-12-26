@@ -188,10 +188,48 @@ function addArchedBridgeToBatcher(batcher, opts) {
 }
 
 /**
- * Adds upgraded stone dock steps & mooring quays meeting Y = 0.0m cleanly at every
- * boat mooring (plus an opposite north landing) into the shared static batcher.
+ * Computes explicit clearance-safe world placement for each moored canal boat
+ * against its dock steps, stone quay face, embankment wall, and canal waterline (Y = 0.0m),
+ * pushing each boat cleanly outward into open water (+2.0m past the outermost step edge)
+ * and shifting laterally beside the flat quay so passengers step sideways with zero overlap.
  */
-function addStoneDockStepsToBatcher(batcher, stoneMat, cedarMat) {
+function computeClearedBoatPlacement(spec) {
+  const dir = spec.bank === 'north' ? 1 : -1;
+  const edgeZ = spec.bank === 'north' ? STAGE_ANCHORS.canal.zMin : STAGE_ANCHORS.canal.zMax;
+
+  // Dock geometry extents from embankment wall (edgeZ):
+  const stepOuterOffset = 2.15; // Outermost stone stair riser edge from embankment wall
+  const quayOuterOffset = 2.38; // Timber fender rail outer edge from embankment wall
+  const boatHalfWidth = 1.06;   // Boat gunwale half-width including slight roll/yaw
+  const sideStepGap = 0.78;     // Clear water gap between quay fender and nearest gunwale
+
+  // Push boat centerline at least +2.05m past outermost step edge AND boatHalfWidth + sideStepGap past quay
+  const centerOffset = Math.max(stepOuterOffset + 2.08, quayOuterOffset + boatHalfWidth + sideStepGap);
+  const clearZ = edgeZ + dir * centerOffset;
+
+  // Shift laterally beside the flat boarding quay (away from steps at stepX - 1.55 and well clear of bridge at X=0)
+  const lateralShift = spec.stepX < 0 ? -1.4 : 1.35;
+  const clearX = spec.stepX + lateralShift;
+
+  return {
+    x: clearX,
+    y: STAGE_ANCHORS.canal.waterY,
+    z: clearZ,
+    rotY: spec.rotY * 0.5, // Subtle natural mooring angle without swinging into quay
+    dir,
+    edgeZ,
+    quayOuterZ: edgeZ + dir * quayOuterOffset,
+    bowPost: new THREE.Vector3(spec.stepX - 0.15, 0.92, edgeZ + dir * 2.02),
+    sternPost: new THREE.Vector3(spec.stepX + 2.65, 0.92, edgeZ + dir * 2.02),
+  };
+}
+
+/**
+ * Adds upgraded stone dock steps & mooring quays meeting Y = 0.0m cleanly at every
+ * boat mooring (plus an opposite north landing), weathered wooden mooring posts,
+ * and slack catenary mooring ropes securing each boat to its dock.
+ */
+function addStoneDockStepsToBatcher(batcher, stoneMat, cedarMat, ropeMat, clearedMoorings) {
   const raw = new THREE.Group();
   const addPart = (geo, mat, pos, cast = true, receive = true) => {
     const m = new THREE.Mesh(geo, mat);
@@ -208,30 +246,67 @@ function addStoneDockStepsToBatcher(batcher, stoneMat, cedarMat) {
 
   for (const { x, bank } of landings) {
     const dir = bank === 'north' ? 1 : -1;
-    const edgeZ = bank === 'north' ? 44.0 : 62.0;
+    const edgeZ = bank === 'north' ? STAGE_ANCHORS.canal.zMin : STAGE_ANCHORS.canal.zMax;
 
     // Submerged/waterline stone quay platform meeting water surface Y = 0.0m cleanly
-    addPart(new THREE.BoxGeometry(6.2, 1.68, 2.3), stoneMat, [x, -0.56, edgeZ + dir * 1.18]);
+    addPart(new THREE.BoxGeometry(6.2, 1.68, 2.3), stoneMat, [x, -0.56, edgeZ + dir * 1.15]);
 
     // 7 solid stone dock steps descending from bank coping (Y = 2.0m) right down to Y = 0.0m
     const stepCount = 7;
     for (let s = 0; s < stepCount; s++) {
       const t = s / (stepCount - 1);
       const topY = THREE.MathUtils.lerp(1.96, 0.06, t);
-      const h = topY + 0.25; // Extend cleanly below waterline
-      const stepZ = edgeZ + dir * THREE.MathUtils.lerp(0.18, 2.05, t);
-      addPart(new THREE.BoxGeometry(2.1, h, 0.38), stoneMat, [x - 1.55, topY - h * 0.5, stepZ]);
+      const h = topY + 0.25;
+      const stepZ = edgeZ + dir * THREE.MathUtils.lerp(0.18, 1.98, t);
+      addPart(new THREE.BoxGeometry(2.05, h, 0.36), stoneMat, [x - 1.58, topY - h * 0.5, stepZ]);
     }
 
     // Low stone stair curb flanking the dock steps
-    addPart(new THREE.BoxGeometry(0.32, 1.35, 2.2), stoneMat, [x - 2.72, 0.9, edgeZ + dir * 1.1]);
+    addPart(new THREE.BoxGeometry(0.32, 1.35, 2.15), stoneMat, [x - 2.72, 0.9, edgeZ + dir * 1.08]);
 
-    // Weathered cedar mooring bollards along the water edge of the stone quay
-    for (const bx of [-0.1, 1.45, 2.65]) {
-      addPart(new THREE.CylinderGeometry(0.14, 0.16, 1.25, 10), cedarMat, [x + bx, 0.48, edgeZ + dir * 2.02]);
+    // Weathered wooden mooring posts driven into canal bed along dock edge
+    for (const bx of [-0.15, 1.25, 2.65]) {
+      addPart(new THREE.CylinderGeometry(0.14, 0.16, 2.35, 10), cedarMat, [x + bx, 0.12, edgeZ + dir * 2.02]);
+      // Rope wrap collar near post crown
+      const wrap = new THREE.Mesh(new THREE.TorusGeometry(0.16, 0.035, 6, 12), ropeMat);
+      wrap.position.set(x + bx, 0.92, edgeZ + dir * 2.02);
+      wrap.rotation.x = Math.PI / 2;
+      raw.add(wrap);
     }
-    // Timber fender rail along stone quay face
-    addPart(new THREE.BoxGeometry(6.0, 0.18, 0.14), cedarMat, [x, 0.24, edgeZ + dir * 2.34]);
+    // Timber fender rail along stone quay outer face (at edgeZ + dir * 2.38)
+    addPart(new THREE.BoxGeometry(6.0, 0.18, 0.14), cedarMat, [x, 0.24, edgeZ + dir * 2.31]);
+  }
+
+  // Slack catenary mooring ropes tying each boat's bow & stern cleats cleanly to its dock posts
+  for (const m of clearedMoorings) {
+    const cosR = Math.cos(m.rotY);
+    const sinR = Math.sin(m.rotY);
+    const toBoatWorld = (lx, ly, lz) =>
+      new THREE.Vector3(
+        m.x + lx * cosR + lz * sinR,
+        m.y + ly,
+        m.z - lx * sinR + lz * cosR
+      );
+
+    // Cleats on the dock-facing gunwale near bow (-2.55) and stern (+2.35)
+    const gunwaleSide = -m.dir * 0.88;
+    const bowCleat = toBoatWorld(-2.55, 0.66, gunwaleSide);
+    const sternCleat = toBoatWorld(2.35, 0.66, gunwaleSide);
+
+    const pairs = [
+      [m.bowPost, bowCleat],
+      [m.sternPost, sternCleat],
+    ];
+    for (const [pStart, pEnd] of pairs) {
+      const mid = new THREE.Vector3().addVectors(pStart, pEnd).multiplyScalar(0.5);
+      mid.y = Math.min(pStart.y, pEnd.y) - 0.24; // Natural slack catenary sag
+      const curve = new THREE.QuadraticBezierCurve3(pStart, mid, pEnd);
+      const ropeGeo = new THREE.TubeGeometry(curve, 10, 0.032, 6, false);
+      const ropeMesh = new THREE.Mesh(ropeGeo, ropeMat);
+      ropeMesh.castShadow = false;
+      ropeMesh.receiveShadow = true;
+      raw.add(ropeMesh);
+    }
   }
 
   batcher.addObjectTree(raw, { disposeSources: true, namePrefix: 'CanalDocks' });
@@ -508,10 +583,23 @@ export function createBridgesAndWaterfront(scene) {
     });
   });
 
-  addStoneDockStepsToBatcher(staticBatcher, stoneMat, cedarDarkMat);
+  const ropeMat = new THREE.MeshStandardMaterial({
+    color: '#A9926E',
+    roughness: 0.94,
+    metalness: 0.0,
+  });
+  ropeMat.name = 'MooringRope';
+
+  // Compute explicit non-overlapping water clearances for all 3 moored boats
+  const clearedMoorings = STAGE_ANCHORS.boatMoorings.map((spec) => ({
+    ...spec,
+    ...computeClearedBoatPlacement(spec),
+  }));
+
+  addStoneDockStepsToBatcher(staticBatcher, stoneMat, cedarDarkMat, ropeMat, clearedMoorings);
   bridgeRoot.add(staticBatcher.buildGroup('MergedBridgesAndDocks'));
 
-  // 3 upgraded moored canal boats (keep each boat group separate for gentle water bobbing)
+  // 3 upgraded moored canal boats positioned in clear water with zero dock/step overlap
   const boatMats = {
     hull: createPBRMaterial('dark_planks', { color: '#4B3223', roughness: 0.86, metalness: 0.02 }),
     trim: createPBRMaterial('dark_planks', { color: '#735137', roughness: 0.84, metalness: 0.0 }),
@@ -525,7 +613,7 @@ export function createBridgesAndWaterfront(scene) {
   boatMats.canopy.name = 'BoatCanopy';
   boatMats.cloth.name = 'BoatValance';
 
-  const animatedBoats = STAGE_ANCHORS.boatMoorings.map((spec, idx) => {
+  const animatedBoats = clearedMoorings.map((spec, idx) => {
     const boat = buildUpgradedCanalBoat(spec, idx, boatMats);
     bridgeRoot.add(boat);
     return { boat, baseY: spec.y, phase: idx * 2.1 };
@@ -536,10 +624,11 @@ export function createBridgesAndWaterfront(scene) {
   return {
     bridgeRoot,
     lanternCoreMaterial: lanternCoreMat,
+    clearedMoorings,
     updateBridgeAndWaterfront(elapsedTime) {
       for (const entry of animatedBoats) {
-        entry.boat.position.y = entry.baseY + Math.sin(elapsedTime * 1.35 + entry.phase) * 0.04;
-        entry.boat.rotation.z = Math.sin(elapsedTime * 0.9 + entry.phase) * 0.015;
+        entry.boat.position.y = entry.baseY + Math.sin(elapsedTime * 1.35 + entry.phase) * 0.035;
+        entry.boat.rotation.z = Math.sin(elapsedTime * 0.9 + entry.phase) * 0.014;
       }
     },
   };

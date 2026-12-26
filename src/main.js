@@ -19,6 +19,7 @@ import { createPlaceholders, replaceHokageRock } from './placeholders.js';
 import { createHokageTower } from './hokageTower.js';
 import { createBridgesAndWaterfront } from './bridge.js';
 import { createCliffStructures } from './cliffStructures.js';
+import { createVillage } from './village.js';
 
 // ---------------------------------------------------------------------------
 // Configuration constants
@@ -35,22 +36,26 @@ const CAMERA_PRESETS = {
   heroAerial: {
     position: new THREE.Vector3(0, 34, 118),
     target: new THREE.Vector3(0, 18, -22),
-    portraitPullback: 0.64,
+    portraitPullback: 0.74,
+    portraitTargetLift: 5.5,
   },
   bridgeStreet: {
     position: new THREE.Vector3(0, 5.8, 56),
     target: new THREE.Vector3(0, 14, -28),
     portraitPullback: 0.0,
+    portraitTargetLift: 0.0,
   },
   canalBoat: {
     position: new THREE.Vector3(-24, 2.2, 53),
     target: new THREE.Vector3(18, 5.5, 53),
     portraitPullback: 0.0,
+    portraitTargetLift: 0.0,
   },
   cliffCloseup: {
     position: new THREE.Vector3(0, 42, 36),
     target: new THREE.Vector3(0, 44, -56),
-    portraitPullback: 0.85,
+    portraitPullback: 0.9,
+    portraitTargetLift: 0.0,
   },
 };
 
@@ -162,10 +167,16 @@ function getEffectivePresetPose(presetKey, aspect) {
   const pos = preset.position.clone();
   const target = preset.target.clone();
 
-  if (aspect < 0.75 && preset.portraitPullback > 0) {
-    const pullFactor = 1.0 + (0.75 - aspect) * preset.portraitPullback;
-    const offset = pos.clone().sub(target).multiplyScalar(pullFactor);
-    pos.copy(target).add(offset);
+  if (aspect < 0.75) {
+    const narrowDelta = 0.75 - aspect;
+    if (preset.portraitTargetLift) {
+      target.y += narrowDelta * preset.portraitTargetLift;
+    }
+    if (preset.portraitPullback > 0) {
+      const pullFactor = 1.0 + narrowDelta * preset.portraitPullback;
+      const offset = pos.clone().sub(target).multiplyScalar(pullFactor);
+      pos.copy(target).add(offset);
+    }
   }
   return { position: pos, target };
 }
@@ -245,14 +256,15 @@ controls.addEventListener('start', () => {
 });
 
 // ---------------------------------------------------------------------------
-// Build Stage 2A modular world assemblies
+// Build Stage 3 modular world assemblies
 // ---------------------------------------------------------------------------
 
 const { updateTerrain } = createTerrain(scene);
 const { towerGroup } = createHokageTower(scene);
-const { updateBridgeAndWaterfront, lanternCoreMaterial } = createBridgesAndWaterfront(scene);
+const { updateBridgeAndWaterfront, lanternCoreMaterial, clearedMoorings } = createBridgesAndWaterfront(scene);
 const { cliffStructuresGroup } = createCliffStructures(scene);
-const { houseFootprints } = createPlaceholders(scene);
+const { villageRoot, houseFootprints, buildingCount, lanternEmissiveMat } = createVillage(scene);
+createPlaceholders(scene);
 
 // ---------------------------------------------------------------------------
 // Optimized Zone Overlay (merged pads & merged wireframes -> ~13 draw calls)
@@ -473,6 +485,10 @@ const presetButtons = Array.from(document.querySelectorAll('[data-preset]'));
 const qualityButtons = Array.from(document.querySelectorAll('[data-quality]'));
 const zoneToggle = document.getElementById('toggle-zone-overlay');
 const zoneLegend = document.getElementById('zone-legend');
+const zoneFootprintsLabel = document.getElementById('zone-footprints-label');
+if (zoneFootprintsLabel) {
+  zoneFootprintsLabel.textContent = `Footprints (${buildingCount})`;
+}
 const fpsEl = document.getElementById('fps-value');
 const drawCallsEl = document.getElementById('draw-calls-value');
 
@@ -607,10 +623,14 @@ window.konohaStage1 = {
   controls,
   STAGE_ANCHORS,
   PBR_SLOTS,
+  villageRoot,
   houseFootprints,
+  buildingCount,
   towerGroup,
   cliffStructuresGroup,
+  clearedMoorings,
   lanternCoreMaterial,
+  lanternEmissiveMat,
   goToPreset,
   replaceHokageRock,
   createPBRMaterial,
