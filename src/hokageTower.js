@@ -170,6 +170,8 @@ export function createHokageTower(scene) {
 
   const windowMat = new THREE.MeshStandardMaterial({
     color: '#22282E',
+    emissive: '#FFBE6B',
+    emissiveIntensity: 0.0,
     roughness: 0.28,
     metalness: 0.28,
   });
@@ -565,5 +567,5 @@ export function createHokageTower(scene) {
   towerGroup.add(faceMesh);
 
   scene.add(towerGroup);
-  return { towerGroup };
+  return { towerGroup, towerWindowMat: windowMat };
 }

@@ -129,18 +129,44 @@ function fbm2D(x, y, octaves = 4) {
   return value / norm;
 }
 
+function ridgedFbm2D(x, y, octaves = 4) {
+  let value = 0;
+  let amplitude = 0.5;
+  let frequency = 1.0;
+  let norm = 0;
+  let weight = 1.0;
+
+  for (let i = 0; i < octaves; i++) {
+    const n = 1.0 - Math.abs(noise2D(x * frequency, y * frequency));
+    const ridge = n * n * weight;
+    weight = clamp(ridge * 1.8, 0.15, 1.0);
+    value += amplitude * ridge;
+    norm += amplitude;
+    frequency *= 2.08;
+    amplitude *= 0.5;
+  }
+  return value / norm;
+}
+
 /**
- * Computes the cliff crest elevation at a given X.
- * Main cliff spans X: [-125, +125] at Y: 66–76m, then smoothly tapers down into
- * flanking mountainside slopes across |x| ∈ [125, 175] with zero hard vertical cutoffs.
+ * Computes the canon jagged cliff crest elevation at a given X.
+ * Monument zone (X: [-60, +60]) rises into uneven jagged sandstone rock spires and layered crags
+ * (+6m to +14m above the Y=58m monument line -> Y: 64–78m), while outer flanks (|x| > 126)
+ * taper organically downward into rugged woodland amphitheater slopes.
  */
 function cliffCrestHeight(x) {
-  const broad = fbm2D(x * 0.018, 1.7, 4) * 4.6;
-  const crag = noise2D(x * 0.068, 3.1) * 1.8;
-  const mainCrest = clamp(71.0 + broad + crag, 66.0, 76.0);
+  const broad = fbm2D(x * 0.017 + 0.6, 1.7, 4) * 5.2;
+  const jaggedSpire = ridgedFbm2D(x * 0.036 + 2.4, 3.1, 4) * 12.2;
+  const sharpNotch = (ridgedFbm2D(x * 0.082 - 1.1, 7.4, 3) - 0.42) * 5.2;
+  // Asymmetric taller shoulder peaks flanking the monument center (canon Konoha silhouette)
+  const shoulderBoost =
+    smoothstep(32, 78, Math.abs(x)) * (1.0 - smoothstep(105, 134, Math.abs(x))) * 4.8;
+  const mainCrest = clamp(63.2 + broad + jaggedSpire + sharpNotch + shoulderBoost, 63.5, 82.0);
 
-  const outerTaper = smoothstep(118, 174, Math.abs(x));
-  const flankSlope = lerp(mainCrest, 16.0 + fbm2D(x * 0.03, 5.2, 3) * 4.0, outerTaper * outerTaper);
+  // Smoothly taper outer cliff flanks beyond X = ±126 down into woodland amphitheater foothills
+  const outerTaper = smoothstep(126, 192, Math.abs(x));
+  const flankCrags = ridgedFbm2D(x * 0.03, 5.2, 3) * 8.5;
+  const flankSlope = lerp(mainCrest, 11.5 + flankCrags, Math.pow(outerTaper, 1.65));
   return flankSlope;
 }
 
@@ -155,9 +181,10 @@ function evaluateCliffFrontFace(x, y, crest) {
   // Gentle inward batter toward top crest
   const baseZ = lerp(-51.6, -61.5, Math.pow(f, 0.92));
 
-  // Smoothly curve outer ends (|x| > 108) back into the rear mountainside (eliminates hard cliff ends)
-  const outerCurve = smoothstep(106, 174, Math.abs(x));
-  const curvedBackZ = -outerCurve * outerCurve * 56.0;
+  // Canon amphitheater bowl: outer flanks (|x| > 120) curve gently FORWARD (+Z) wrapping
+  // around the outer village outskirts while staying clear of buildings (|x| <= 118) & canal
+  const flankCurve = smoothstep(120, 192, Math.abs(x));
+  const amphitheaterZ = flankCurve * flankCurve * 34.0;
 
   // Domain-warped strata (breaks up repetitive horizontal striping into natural fractured bedding)
   const warpX = fbm2D(x * 0.024 + 3.1, y * 0.022, 3);
@@ -177,11 +204,11 @@ function evaluateCliffFrontFace(x, y, crest) {
   const cragDetail = fbm2D(x * 0.14, y * 0.085, 3) * 1.55;
 
   const erosionZ = verticalGullies + fissureCut + cragDetail;
-  let faceZ = baseZ + curvedBackZ + bedding + overhangShelf + erosionZ;
+  let faceZ = baseZ + amphitheaterZ + bedding + overhangShelf + erosionZ;
 
   // Anchor cliff foot cleanly into ground level at Y=4.5m
   const footEase = smoothstep(0.0, 0.1, f);
-  faceZ = lerp(-51.6 + curvedBackZ, faceZ, footEase);
+  faceZ = lerp(-51.6 + amphitheaterZ, faceZ, footEase);
 
   // Clean carved recessed monument strip along X: [-60, +60], Y: 36–58m, Z ≈ -56m
   // Back wall sits at Z = -58.0m so 4m-deep slabs centered at Z = -56.0m mount flush.
@@ -190,10 +217,10 @@ function evaluateCliffFrontFace(x, y, crest) {
   const recessWallZ = -58.0 + subtleFlatGrain;
   faceZ = lerp(faceZ, recessWallZ, recessMask);
 
-  // Subtle architectural rock ledge below Y=35.5m and brow overhang above Y=59m
+  // Subtle architectural rock ledge below Y=35.5m and jagged brow crags above Y=59m
   const lowerLedge = smoothBox(x, -63, 63, 4.0) * smoothBox(y, 32.0, 35.2, 1.4);
-  const upperBrow = smoothBox(x, -64, 64, 4.5) * smoothBox(y, 58.8, 62.5, 1.6);
-  faceZ += (lowerLedge * 1.25 + upperBrow * 1.75) * (1 - recessMask);
+  const upperBrow = smoothBox(x, -64, 64, 4.5) * smoothBox(y, 58.8, 63.0, 1.6);
+  faceZ += (lowerLedge * 1.25 + upperBrow * 1.85) * (1 - recessMask);
 
   const ridgeFactor = clamp((overhangShelf + bedding + verticalGullies * 0.55) / 3.8, 0, 1) * (1 - recessMask * 0.85);
   const creviceFactor = clamp((-erosionZ - 0.5) / 4.8, 0, 1) * (1 - recessMask * 0.9);
@@ -403,13 +430,13 @@ function makeStoneWallTexture(width = 512, height = 256) {
 // ---------------------------------------------------------------------------
 
 /**
- * High-resolution parametric sandstone cliff (X: [-174, +174]) with natural fractured
- * rock strata, vertical fissure crevices, subtle overhangs, calibrated sandstone vertex colors,
- * and smoothly curved/tapered outer wings that blend into the mountainside (zero grey end slabs).
+ * High-resolution parametric sandstone cliff (X: [-192, +192]) with jagged sandstone
+ * rock spires (+6m to +14m above the monument line), untouched flat-ish 5-slot monument recess,
+ * and canon amphitheater outer flanks tapering smoothly into woodland slopes.
  */
 function buildSandstoneCliff() {
-  const segX = 280;
-  const segV = 120;
+  const segX = 300;
+  const segV = 128;
   const cols = segX + 1;
   const rows = segV + 1;
   const vertCount = cols * rows;
@@ -419,24 +446,25 @@ function buildSandstoneCliff() {
   const colors = new Float32Array(vertCount * 3);
   const indices = [];
 
-  // Calibrated sandstone vertex palette (softened crevices for natural weathered sandstone)
+  // Calibrated sandstone vertex palette + rich muted woodland moss-green for cliff shoulders & flanks
   const cLit = new THREE.Color('#C8B08E');
   const cRidge = new THREE.Color('#D8C3A5');
   const cCrevice = new THREE.Color('#7F6D5A');
   const cDeep = new THREE.Color('#655547');
   const cRecess = new THREE.Color('#B59F81');
-  const cRimMoss = new THREE.Color('#677358');
-  const cBackHill = new THREE.Color('#5A6B5C');
+  const cWoodlandLight = new THREE.Color('#4A663E');
+  const cWoodlandDeep = new THREE.Color('#395232');
   const tmpColor = new THREE.Color();
 
   for (let iv = 0; iv <= segV; iv++) {
     const v = iv / segV;
     for (let ix = 0; ix <= segX; ix++) {
       const u = ix / segX;
-      const x = lerp(-174, 174, u);
+      const x = lerp(-192, 192, u);
       const crest = cliffCrestHeight(x);
-      const outerCurve = smoothstep(106, 174, Math.abs(x));
-      const curvedBackZ = -outerCurve * outerCurve * 56.0;
+      const flankCurve = smoothstep(120, 192, Math.abs(x));
+      const amphitheaterZ = flankCurve * flankCurve * 34.0;
+      const flankWoodland = smoothstep(112, 178, Math.abs(x));
 
       let y;
       let z;
@@ -457,27 +485,27 @@ function buildSandstoneCliff() {
         creviceFactor = evalFace.creviceFactor;
         deepFissureFactor = evalFace.deepFissureFactor;
       } else {
-        // Rolling layered sandstone crags behind the rim transitioning into back-sloping terrain
+        // Jagged layered sandstone rock spires & crags rising +6m to +14m behind the cliff rim
         const p = (v - 0.66) / 0.34;
-        plateauMask = smoothstep(0.0, 0.16, p);
-        backSlopeMask = smoothstep(0.32, 0.92, p);
-        const startZ = -61.5 + curvedBackZ;
-        z = lerp(startZ, -175.0, p);
+        plateauMask = smoothstep(0.0, 0.22, p);
+        backSlopeMask = smoothstep(0.36, 0.94, p);
+        const startZ = -61.5 + amphitheaterZ;
+        z = lerp(startZ, -182.0, p);
 
-        // Stepped rolling crag humps near the upper crest (breaks up flat top shelf)
-        const cragArch = Math.sin(clamp(p / 0.45, 0, 1) * Math.PI);
-        const cragNoise =
-          Math.abs(fbm2D(x * 0.026 + 1.4, z * 0.028 - 0.8, 4)) * 11.5 +
-          fbm2D(x * 0.062, z * 0.055, 3) * 4.4;
-        const layeredCrags = cragArch * (3.5 + cragNoise) * (1 - outerCurve * 0.65);
+        // Angular ridged crag spires crowning the cliff top (breaks up any flat tabletop shelf)
+        const spireEnv = Math.sin(clamp(p / 0.42, 0, 1) * Math.PI);
+        const spireRidges =
+          ridgedFbm2D(x * 0.032 + 1.8, z * 0.03 - 0.7, 4) * 14.0 +
+          ridgedFbm2D(x * 0.075 - 0.5, z * 0.065 + 1.2, 3) * 5.2;
+        const layeredSpires = spireEnv * (2.5 + spireRidges) * (1.0 - flankCurve * 0.55);
 
-        // Graceful back-slope descending behind the crags into the rear wooded valley
-        const backDrop = Math.pow(smoothstep(0.28, 1.0, p), 1.35) * lerp(36.0, 10.0, outerCurve);
-        const rollingUndulation = fbm2D(x * 0.02, z * 0.022, 3) * 6.5 * smoothstep(0.05, 0.35, p);
+        // Stepped back-slope descending behind the crags into the forested valley
+        const backDrop = Math.pow(smoothstep(0.3, 1.0, p), 1.32) * lerp(38.0, 10.0, flankCurve);
+        const cragUndulation = fbm2D(x * 0.022, z * 0.024, 3) * 6.5 * smoothstep(0.05, 0.35, p);
 
-        y = Math.max(3.5, crest + layeredCrags + rollingUndulation - backDrop);
-        creviceFactor = clamp((-rollingUndulation) / 5.5, 0, 0.42);
-        ridgeFactor = clamp(layeredCrags / 12.0, 0, 0.7);
+        y = Math.max(3.5, crest + layeredSpires + cragUndulation - backDrop);
+        creviceFactor = clamp((-cragUndulation) / 5.5, 0, 0.45);
+        ridgeFactor = clamp(layeredSpires / 14.0, 0, 0.85);
       }
 
       const vi = iv * cols + ix;
@@ -485,16 +513,20 @@ function buildSandstoneCliff() {
       positions[vi * 3 + 1] = y;
       positions[vi * 3 + 2] = z;
 
-      uvs[vi * 2] = u * 10.0;
-      uvs[vi * 2 + 1] = v * 5.0;
+      uvs[vi * 2] = u * 11.0;
+      uvs[vi * 2 + 1] = v * 5.2;
 
       const rockMottle = clamp(0.5 + 0.5 * fbm2D(x * 0.045 + 1.2, y * 0.055 - 0.8, 3), 0, 1);
       tmpColor.copy(cLit).lerp(cRidge, clamp(ridgeFactor * 0.82 + rockMottle * 0.24, 0, 1));
       tmpColor.lerp(cCrevice, creviceFactor * 0.52);
       tmpColor.lerp(cDeep, deepFissureFactor * 0.45);
       tmpColor.lerp(cRecess, recessMask * 0.78);
-      tmpColor.lerp(cRimMoss, clamp(plateauMask * 0.58 + outerCurve * 0.3, 0, 0.68));
-      tmpColor.lerp(cBackHill, backSlopeMask * 0.68);
+
+      // Rich woodland moss-green climbing up the outer amphitheater flanks & rear slopes
+      const mossPatch = clamp(0.45 + 0.55 * fbm2D(x * 0.036 - 2.1, z * 0.036 + 1.4, 3), 0, 1);
+      const shoulderMoss = clamp(plateauMask * 0.55 * (1.0 - ridgeFactor * 0.5) + flankWoodland * 0.72, 0, 0.84);
+      tmpColor.lerp(cWoodlandLight, shoulderMoss * (0.65 + mossPatch * 0.35));
+      tmpColor.lerp(cWoodlandDeep, clamp(backSlopeMask * 0.78 + flankWoodland * mossPatch * 0.45, 0, 0.86));
 
       colors[vi * 3] = tmpColor.r;
       colors[vi * 3 + 1] = tmpColor.g;
@@ -525,7 +557,7 @@ function buildSandstoneCliff() {
     vertexColors: true,
     roughness: 0.92,
     metalness: 0.02,
-    repeat: [1, 1], // UVs already scaled 10x5 above
+    repeat: [1, 1], // UVs already scaled 11x5.2 above
     normalScale: 0.56,
   });
 
@@ -537,27 +569,30 @@ function buildSandstoneCliff() {
 }
 
 /**
- * Distant misty mountain range blended smoothly into the village outskirts and outer
- * foothill skirt with soft aerial-perspective tones (zero hard cone base seam).
+ * Builds 3 layered distant jagged mountain ridge silhouettes pushed far back into the
+ * eastern, rear, and western horizons using multi-octave ridged fBM noise.
+ * Eliminates the looming smooth pale mound behind the bridge in Canal Boat, while
+ * exposing mountainMat so Afternoon (#506964), Sunset (#4F4054), and Night (#182236)
+ * atmospheric mountain tints cross-fade seamlessly with FogExp2.
  */
 function buildDistantMountainRidge() {
-  const segX = 116;
-  const segZ = 78;
+  const segX = 160;
+  const segZ = 112;
   const cols = segX + 1;
   const rows = segZ + 1;
-  const xMin = -320;
-  const xMax = 350;
-  const zMin = -260;
-  const zMax = 115;
+  const xMin = -490;
+  const xMax = 530;
+  const zMin = -420;
+  const zMax = 240;
 
   const positions = new Float32Array(cols * rows * 3);
   const colors = new Float32Array(cols * rows * 3);
   const indices = [];
 
-  // Softened aerial-perspective mountain palette blending seamlessly into afternoon & sunset haze
-  const cFoot = new THREE.Color('#74857F');
-  const cMid = new THREE.Color('#92A2A6');
-  const cPeak = new THREE.Color('#B3C0C4');
+  // Neutral grayscale elevation shading multiplied dynamically by mountainMat.color per lighting preset
+  const cBase = new THREE.Color('#8E9696');
+  const cMid = new THREE.Color('#C4CCCC');
+  const cCrest = new THREE.Color('#EFF4F4');
   const tmpColor = new THREE.Color();
 
   for (let iz = 0; iz <= segZ; iz++) {
@@ -565,40 +600,71 @@ function buildDistantMountainRidge() {
     for (let ix = 0; ix <= segX; ix++) {
       const x = lerp(xMin, xMax, ix / segX);
 
-      // Softly feathered right/rear mountain range (broad foothill transition, zero sharp cone edge)
-      const rightEnvX = smoothstep(102, 185, x) * (1 - smoothstep(268, 345, x));
-      const rightEnvZ = smoothstep(-252, -165, z) * (1 - smoothstep(24, 108, z));
-      const rightEnv = Math.pow(rightEnvX * rightEnvZ, 1.45);
+      // Keep the village bowl and canal approach (X < 215 along canal Z) completely open!
+      const canalVistaClear =
+        smoothstep(185, 255, x) + (1.0 - smoothstep(10, 42, z)) * 0.0;
 
-      // Gently feathered left/rear mountain wing
-      const leftEnvX = smoothstep(-315, -220, x) * (1 - smoothstep(-152, -98, x));
-      const leftEnvZ = smoothstep(-252, -165, z) * (1 - smoothstep(-15, 52, z));
-      const leftEnv = Math.pow(leftEnvX * leftEnvZ, 1.45) * 0.82;
+      // Layer 1 (Mid-distant jagged range): rear-right & far east past canal end
+      const eastMidX = smoothstep(235, 310, x) * (1.0 - smoothstep(370, 445, x));
+      const eastMidZ = smoothstep(-290, -180, z) * (1.0 - smoothstep(115, 215, z));
+      const eastMidEnv = eastMidX * eastMidZ;
 
-      // Distant rear mountain skyline receding behind the back-sloping Hokage cliff
-      const rearEnvX = smoothstep(-280, -155, x) * (1 - smoothstep(155, 280, x));
-      const rearEnvZ = smoothstep(-255, -185, z) * (1 - smoothstep(-135, -96, z));
-      const rearEnv = Math.pow(rearEnvX * rearEnvZ, 1.35) * 0.84;
+      // Layer 2 (Far towering jagged horizon skyline): far east & rear-right behind Layer 1
+      const eastFarX = smoothstep(345, 430, x) * (1.0 - smoothstep(480, 528, x));
+      const eastFarZ = smoothstep(-395, -240, z) * (1.0 - smoothstep(140, 235, z));
+      const eastFarEnv = eastFarX * eastFarZ;
 
-      const envelope = clamp(Math.max(rightEnv, leftEnv, rearEnv), 0, 1);
+      // Layer 3 (Rear distant mountain ranges behind the Hokage cliff spires: 2 staggered chains)
+      const rearMidX = smoothstep(-420, -250, x) * (1.0 - smoothstep(260, 430, x));
+      const rearMidZ = smoothstep(-295, -230, z) * (1.0 - smoothstep(-195, -150, z));
+      const rearMidEnv = rearMidX * rearMidZ;
 
-      const ridgeNoise =
-        0.52 +
-        0.42 * Math.abs(fbm2D(x * 0.0095 + 2.3, z * 0.0085 - 1.1, 4)) +
-        0.2 * fbm2D(x * 0.022, z * 0.02, 3);
-      const y = envelope * clamp(82 + ridgeNoise * 44, 0, 126);
+      const rearFarX = smoothstep(-480, -320, x) * (1.0 - smoothstep(330, 500, x));
+      const rearFarZ = smoothstep(-418, -345, z) * (1.0 - smoothstep(-285, -235, z));
+      const rearFarEnv = rearFarX * rearFarZ;
+
+      // Distant western mountain backdrop balancing the left horizon
+      const westFarX = smoothstep(-485, -380, x) * (1.0 - smoothstep(-275, -210, x));
+      const westFarZ = smoothstep(-340, -190, z) * (1.0 - smoothstep(90, 195, z));
+      const westFarEnv = westFarX * westFarZ;
+
+      // Multi-octave sharp ridged noise for angular anime mountain peaks
+      const rMid =
+        0.22 +
+        0.78 * ridgedFbm2D(x * 0.0095 + 1.4, z * 0.0095 - 2.1, 4) +
+        0.24 * ridgedFbm2D(x * 0.024 - 0.8, z * 0.022 + 1.6, 3);
+      const rFar =
+        0.28 +
+        0.84 * ridgedFbm2D(x * 0.0072 - 3.2, z * 0.0075 + 0.9, 4) +
+        0.26 * ridgedFbm2D(x * 0.019 + 2.4, z * 0.018 - 1.3, 3);
+
+      const hEastMid = eastMidEnv * (48.0 + rMid * 52.0);
+      const hEastFar = eastFarEnv * (72.0 + rFar * 74.0);
+      const hRearMid = rearMidEnv * (58.0 + rMid * 54.0);
+      const hRearFar = rearFarEnv * (88.0 + rFar * 86.0);
+      const hWestFar = westFarEnv * (56.0 + rFar * 58.0);
+
+      let y = Math.max(hEastMid, hEastFar, hRearMid, hRearFar, hWestFar);
+      // Extra safety feather so nothing ever encroaches near the canal vista
+      if (x > 90 && x < 255 && z > -20 && z < 120) {
+        y *= canalVistaClear;
+      }
 
       const vi = iz * cols + ix;
       positions[vi * 3] = x;
-      positions[vi * 3 + 1] = y - 1.8;
+      positions[vi * 3 + 1] = y - 2.4;
       positions[vi * 3 + 2] = z;
 
-      const ht = clamp(y / 112, 0, 1);
+      const ht = clamp(y / 145.0, 0, 1);
+      // Differentiate nearer vs farther ridge silhouette contrast cleanly
+      const farFade = clamp(Math.max(eastFarEnv, rearFarEnv) * 0.28, 0, 0.28);
       if (ht < 0.45) {
-        tmpColor.copy(cFoot).lerp(cMid, ht / 0.45);
+        tmpColor.copy(cBase).lerp(cMid, ht / 0.45);
       } else {
-        tmpColor.copy(cMid).lerp(cPeak, (ht - 0.45) / 0.55);
+        tmpColor.copy(cMid).lerp(cCrest, (ht - 0.45) / 0.55);
       }
+      tmpColor.lerp(cCrest, farFade);
+
       colors[vi * 3] = tmpColor.r;
       colors[vi * 3 + 1] = tmpColor.g;
       colors[vi * 3 + 2] = tmpColor.b;
@@ -622,42 +688,44 @@ function buildDistantMountainRidge() {
   geo.computeVertexNormals();
 
   const mat = new THREE.MeshStandardMaterial({
+    color: '#506964', // Synced dynamically per preset: #506964 Afternoon / #4F4054 Sunset / #182236 Night
     vertexColors: true,
-    roughness: 0.97,
+    roughness: 0.98,
     metalness: 0.0,
   });
+  mat.name = 'DistantHorizonRidgesMat';
 
   const ridge = new THREE.Mesh(geo, mat);
   ridge.name = 'DistantMountainRidge';
   ridge.castShadow = false;
   ridge.receiveShadow = false;
-  return ridge;
+  return { ridge, mountainMat: mat };
 }
 
 /**
- * Outer low-detail terrain skirt & soft rolling foothill rim extending well beyond the
- * village ([-280, +280], Z: [-240, +260]) so high/top-down views fade seamlessly into
- * horizon fog with zero abrupt rectangular terrain edges.
+ * Outer low-detail terrain skirt & rolling woodland foothill bowl extending beyond the
+ * village ([-360, +360], Z: [-290, +310]) shifted to rich muted woodland moss-green
+ * (#4A663E–#395232) to prepare seamless forest-floor ground cover for Stage 5.
  */
 function buildOuterHorizonTerrain() {
-  const segX = 120;
-  const segZ = 120;
+  const segX = 128;
+  const segZ = 128;
   const cols = segX + 1;
   const rows = segZ + 1;
-  const xMin = -310;
-  const xMax = 310;
-  const zMin = -250;
-  const zMax = 270;
+  const xMin = -360;
+  const xMax = 360;
+  const zMin = -290;
+  const zMax = 310;
 
   const positions = new Float32Array(cols * rows * 3);
   const uvs = new Float32Array(cols * rows * 2);
   const colors = new Float32Array(cols * rows * 3);
   const indices = [];
 
-  const cEarth = new THREE.Color('#9B8B73');
-  const cMeadow = new THREE.Color('#6D7B58');
-  const cHill = new THREE.Color('#5B6E64');
-  const cMist = new THREE.Color('#7C8E8B');
+  const cEarthTransition = new THREE.Color('#7B785A');
+  const cWoodlandLight = new THREE.Color('#4A663E');
+  const cWoodlandDeep = new THREE.Color('#395232');
+  const cForestMist = new THREE.Color('#3F5944');
   const tmpColor = new THREE.Color();
 
   for (let iz = 0; iz <= segZ; iz++) {
@@ -680,20 +748,20 @@ function buildOuterHorizonTerrain() {
       }
       const perimeterY = getTerrainHeight(cx, cz);
 
-      // Inside the inner village rectangle, tuck 0.18m underneath (zero z-fighting);
+      // Inside the inner village rectangle, tuck slightly underneath (zero z-fighting);
       // right across the perimeter (outDist 0 -> 4m), rise flush to perimeterY with zero trench!
       const flushOffset = lerp(-0.22, 0.0, smoothstep(0.0, 4.0, outDist));
-      const hillRise = smoothstep(8.0, 140.0, outDist);
+      const hillRise = smoothstep(10.0, 165.0, outDist);
 
       // Natural earthen channel for the horizontal canal continuing smoothly east/west (Z: 44..62)
       const inCanalBand = smoothBox(z, 44.6, 61.4, 2.2);
-      const canalOuterFade = 1.0 - smoothstep(195.0, 255.0, Math.abs(x));
+      const canalOuterFade = 1.0 - smoothstep(205.0, 265.0, Math.abs(x));
       const canalMask = inCanalBand * canalOuterFade;
 
-      // Soft rolling outer foothills rising organically into horizon fog
+      // Soft rolling outer woodland hills rising gently into the horizon forest
       const roll =
-        (0.48 + 0.52 * fbm2D(x * 0.01 + 5.2, z * 0.01 - 3.4, 3)) * 28.0 +
-        fbm2D(x * 0.026, z * 0.026, 2) * 4.2;
+        (0.45 + 0.55 * fbm2D(x * 0.0095 + 5.2, z * 0.0095 - 3.4, 3)) * 22.0 +
+        fbm2D(x * 0.026, z * 0.026, 2) * 3.8;
 
       let y = perimeterY + flushOffset + hillRise * roll * (1.0 - canalMask);
       if (canalMask > 0.001) {
@@ -705,13 +773,13 @@ function buildOuterHorizonTerrain() {
       positions[vi * 3] = x;
       positions[vi * 3 + 1] = y;
       positions[vi * 3 + 2] = z;
-      uvs[vi * 2] = fx * 48;
-      uvs[vi * 2 + 1] = fz * 48;
+      uvs[vi * 2] = fx * 54;
+      uvs[vi * 2 + 1] = fz * 54;
 
-      const patch = clamp(0.5 + 0.5 * fbm2D(x * 0.032 + 4.1, z * 0.032 - 2.3, 3), 0, 1);
-      tmpColor.copy(cEarth).lerp(cMeadow, clamp(smoothstep(0.0, 24.0, outDist) * (0.4 + patch * 0.5) + patch * 0.25, 0, 0.85));
-      tmpColor.lerp(cHill, smoothstep(28.0, 105.0, outDist) * 0.7);
-      tmpColor.lerp(cMist, smoothstep(105.0, 175.0, outDist) * 0.55);
+      const patch = clamp(0.5 + 0.5 * fbm2D(x * 0.036 + 4.1, z * 0.036 - 2.3, 3), 0, 1);
+      tmpColor.copy(cEarthTransition).lerp(cWoodlandLight, clamp(smoothstep(0.0, 14.0, outDist) * 0.85 + patch * 0.35, 0, 1));
+      tmpColor.lerp(cWoodlandDeep, clamp(smoothstep(18.0, 95.0, outDist) * (0.55 + patch * 0.45), 0, 0.9));
+      tmpColor.lerp(cForestMist, smoothstep(120.0, 210.0, outDist) * 0.45);
 
       colors[vi * 3] = tmpColor.r;
       colors[vi * 3 + 1] = tmpColor.g;
@@ -741,8 +809,8 @@ function buildOuterHorizonTerrain() {
     vertexColors: true,
     roughness: 0.95,
     metalness: 0.0,
-    repeat: [1, 1], // UVs already scaled 48x48
-    normalScale: 0.62,
+    repeat: [1, 1], // UVs already scaled 54x54
+    normalScale: 0.66,
   });
 
   const mesh = new THREE.Mesh(geo, mat);
@@ -754,7 +822,8 @@ function buildOuterHorizonTerrain() {
 
 /**
  * Generates an upward-facing terraced terrain strip sampled directly from getTerrainHeight(x, z),
- * textured with high-frequency `ground_soil` procedural PBR maps so foreground dirt/grass stays crisp.
+ * blending warm central village earth into rich woodland moss-green (#4A663E–#395232) around
+ * the outskirts/cliff base, with subtle dirt/moss darkening along cobblestone road edges.
  */
 function buildGroundStrip(name, xMin, xMax, zMin, zMax, segX, segZ, uvRepeatX = 36, uvRepeatZ = 24) {
   const cols = segX + 1;
@@ -764,9 +833,11 @@ function buildGroundStrip(name, xMin, xMax, zMin, zMax, segX, segZ, uvRepeatX = 
   const colors = new Float32Array(cols * rows * 3);
   const indices = [];
 
-  const cEarth = new THREE.Color('#9B8B73');
-  const cWarmEarth = new THREE.Color('#A89880');
-  const cMoss = new THREE.Color('#6D7B58');
+  const cEarth = new THREE.Color('#95856D');
+  const cWarmEarth = new THREE.Color('#A2927A');
+  const cWoodlandLight = new THREE.Color('#4A663E');
+  const cWoodlandDeep = new THREE.Color('#395232');
+  const cRoadEdgeDirt = new THREE.Color('#574D3C');
   const cBankStone = new THREE.Color('#8E8A82');
   const tmpColor = new THREE.Color();
 
@@ -785,13 +856,28 @@ function buildGroundStrip(name, xMin, xMax, zMin, zMax, segX, segZ, uvRepeatX = 
       uvs[vi * 2] = fx * uvRepeatX;
       uvs[vi * 2 + 1] = fz * uvRepeatZ;
 
-      const patch = clamp(0.5 + 0.5 * fbm2D(x * 0.042 + 4.1, z * 0.042 - 2.3, 3), 0, 1);
-      tmpColor.copy(cEarth).lerp(cWarmEarth, patch * 0.65);
+      const patch = clamp(0.5 + 0.5 * fbm2D(x * 0.045 + 4.1, z * 0.045 - 2.3, 3), 0, 1);
+      const finePatch = clamp(0.5 + 0.5 * fbm2D(x * 0.14 - 1.7, z * 0.14 + 3.2, 2), 0, 1);
+      tmpColor.copy(cEarth).lerp(cWarmEarth, patch * 0.55);
 
-      const grassPatch = smoothstep(0.5, 0.76, patch) * (isRoadOrPlaza(x, z) ? 0.0 : 1.0);
-      const cliffSkirtMoss = smoothstep(-40, -51, z) * 0.38;
-      const outerMeadow = smoothstep(105, 142, Math.abs(x)) * 0.45;
-      tmpColor.lerp(cMoss, clamp(grassPatch * 0.58 + cliffSkirtMoss + outerMeadow, 0, 0.72));
+      const onRoad = isRoadOrPlaza(x, z);
+      const grassPatch = smoothstep(0.46, 0.74, patch) * (onRoad ? 0.0 : 1.0);
+      const cliffSkirtMoss = smoothstep(-38, -51, z) * 0.72;
+      const outerMeadowX = smoothstep(92, 138, Math.abs(x)) * 0.85;
+      const southBankMeadow = smoothstep(66, 86, z) * (1.0 - smoothstep(4.5, 9.5, Math.abs(x)) * 0.0) * 0.55;
+      const woodlandFactor = clamp(grassPatch * 0.62 + cliffSkirtMoss + outerMeadowX + (onRoad ? 0 : southBankMeadow), 0, 0.92);
+
+      tmpColor.lerp(cWoodlandLight, woodlandFactor);
+      tmpColor.lerp(cWoodlandDeep, clamp((outerMeadowX * 0.7 + cliffSkirtMoss * 0.65) * finePatch, 0, 0.72));
+
+      // Organic dirt/moss edge darkening along cobblestone avenue borders (especially south bank grass edge)
+      const aveEdgeDist = Math.abs(Math.abs(x) - 4.55);
+      const onAveZ = (z >= -8.0 && z <= 43.5) || (z >= 62.5 && z <= 95.5);
+      if (onAveZ && !onRoad && aveEdgeDist < 2.6) {
+        const edgeJitter = (finePatch - 0.5) * 0.85;
+        const borderMask = (1.0 - smoothstep(0.0, 2.2, Math.max(0, aveEdgeDist + edgeJitter))) * 0.56;
+        tmpColor.lerp(cRoadEdgeDirt, borderMask);
+      }
 
       if (Math.abs(x) <= 115 && ((z >= 41.2 && z <= 44.1) || (z >= 61.9 && z <= 64.8))) {
         tmpColor.lerp(cBankStone, 0.85);
@@ -826,7 +912,7 @@ function buildGroundStrip(name, xMin, xMax, zMin, zMax, segX, segZ, uvRepeatX = 
     roughness: 0.94,
     metalness: 0.0,
     repeat: [1, 1], // UVs already scaled by uvRepeatX x uvRepeatZ above
-    normalScale: 0.72,
+    normalScale: 0.74,
   });
 
   const mesh = new THREE.Mesh(geo, mat);
@@ -1014,7 +1100,8 @@ export function createTerrain(scene) {
   terrainGroup.name = 'TerrainRoot';
 
   terrainGroup.add(buildSandstoneCliff());
-  terrainGroup.add(buildDistantMountainRidge());
+  const { ridge, mountainMat } = buildDistantMountainRidge();
+  terrainGroup.add(ridge);
   terrainGroup.add(buildOuterHorizonTerrain());
 
   terrainGroup.add(buildGroundStrip('VillageGroundNorth', -142, 142, -53, 44, 160, 88, 36, 24));
@@ -1027,8 +1114,13 @@ export function createTerrain(scene) {
 
   return {
     terrainGroup,
+    syncTerrainLighting(lighting) {
+      if (lighting?.liveState?.mountainTint) {
+        mountainMat.color.copy(lighting.liveState.mountainTint);
+      }
+    },
     updateTerrain() {
-      // Water ripple animation now runs in src/water.js
+      // Water ripple animation runs in src/water.js
     },
   };
 }

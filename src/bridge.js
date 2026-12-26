@@ -144,8 +144,11 @@ function addArchedBridgeToBatcher(batcher, opts) {
         // Traditional Japanese wooden/bronze bridge corner lantern with emissive core
         const lBaseY = py + postH - 0.04;
         addPart(new THREE.BoxGeometry(0.48, 0.12, 0.48), lanternFrameMat, [px, lBaseY + 0.06, pz]);
-        // Warm emissive paper-screen lantern core (ready for night-mode intensity boost)
+        // Warm emissive paper-screen lantern core (boosted smoothly in Sunset & Night)
         addPart(new THREE.BoxGeometry(0.34, 0.46, 0.34), lanternCoreMat, [px, lBaseY + 0.35, pz], [0, 0, 0], false, false);
+        if (opts.lanternPositions) {
+          opts.lanternPositions.push(new THREE.Vector3(px, lBaseY + 0.36, pz));
+        }
         // 4 corner mullion struts around the glowing core
         for (const ox of [-0.18, 0.18]) {
           for (const oz of [-0.18, 0.18]) {
@@ -504,10 +507,10 @@ export function createBridgesAndWaterfront(scene) {
   });
   lanternFrameMat.name = 'BridgeLanternFrame';
 
-  // Subtle emissive lantern core ready for Stage 4 night-mode brightness boost
+  // Warm emissive bridge corner lantern core (#FFB85C -> 2.4 intensity in Night)
   const lanternCoreMat = new THREE.MeshStandardMaterial({
     color: '#FFF1D0',
-    emissive: '#FFAA44',
+    emissive: '#FFB85C',
     emissiveIntensity: 0.65,
     roughness: 0.45,
     metalness: 0.0,
@@ -539,6 +542,7 @@ export function createBridgesAndWaterfront(scene) {
 
   // Merge all static bridges + stone docks by material into ~9 draw calls total!
   const staticBatcher = new GeometryBatcher();
+  const cornerLanternPositions = [];
 
   const mainBridge = STAGE_ANCHORS.mainBridge;
   addArchedBridgeToBatcher(staticBatcher, {
@@ -557,6 +561,7 @@ export function createBridgesAndWaterfront(scene) {
     finialMat: brassFinialMat,
     lanternFrameMat,
     lanternCoreMat,
+    lanternPositions: cornerLanternPositions,
     includeGiboshi: true,
     includeCornerLanterns: true,
   });
@@ -599,6 +604,40 @@ export function createBridgesAndWaterfront(scene) {
   addStoneDockStepsToBatcher(staticBatcher, stoneMat, cedarDarkMat, ropeMat, clearedMoorings);
   bridgeRoot.add(staticBatcher.buildGroup('MergedBridgesAndDocks'));
 
+  // Lightweight additive radial glow halo sprites around the 4 bridge corner lanterns (hidden in daytime)
+  const haloCanvas = document.createElement('canvas');
+  haloCanvas.width = 128;
+  haloCanvas.height = 128;
+  const hctx = haloCanvas.getContext('2d');
+  const hgrad = hctx.createRadialGradient(64, 64, 4, 64, 64, 62);
+  hgrad.addColorStop(0.0, 'rgba(255, 224, 152, 0.95)');
+  hgrad.addColorStop(0.32, 'rgba(255, 176, 82, 0.48)');
+  hgrad.addColorStop(0.68, 'rgba(255, 132, 42, 0.14)');
+  hgrad.addColorStop(1.0, 'rgba(255, 110, 28, 0.0)');
+  hctx.fillStyle = hgrad;
+  hctx.fillRect(0, 0, 128, 128);
+  const haloTex = new THREE.CanvasTexture(haloCanvas);
+  haloTex.colorSpace = THREE.SRGBColorSpace;
+
+  const bridgeHaloMat = new THREE.SpriteMaterial({
+    map: haloTex,
+    color: '#FFC070',
+    transparent: true,
+    opacity: 0.0,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const bridgeHaloGroup = new THREE.Group();
+  bridgeHaloGroup.name = 'BridgeLanternHalos';
+  bridgeHaloGroup.visible = false;
+  for (const pos of cornerLanternPositions) {
+    const sprite = new THREE.Sprite(bridgeHaloMat);
+    sprite.position.copy(pos);
+    sprite.scale.set(2.9, 2.9, 1);
+    bridgeHaloGroup.add(sprite);
+  }
+  bridgeRoot.add(bridgeHaloGroup);
+
   // 3 upgraded moored canal boats positioned in clear water with zero dock/step overlap
   const boatMats = {
     hull: createPBRMaterial('dark_planks', { color: '#4B3223', roughness: 0.86, metalness: 0.02 }),
@@ -624,6 +663,8 @@ export function createBridgesAndWaterfront(scene) {
   return {
     bridgeRoot,
     lanternCoreMaterial: lanternCoreMat,
+    bridgeHaloGroup,
+    bridgeHaloMat,
     clearedMoorings,
     updateBridgeAndWaterfront(elapsedTime) {
       for (const entry of animatedBoats) {

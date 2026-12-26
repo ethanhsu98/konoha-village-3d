@@ -127,6 +127,11 @@ function addLookoutPavilion(parent, spec, mats) {
   addBox(houseW * 0.68, wallH * 0.46, 0.14, mats.window, x, y + wallH * 0.58 + 0.12, houseZ + houseD * 0.5 + 0.03, false, false);
   addBox(houseW + 0.32, 0.22, houseD + 0.32, mats.cedar, x, y + wallH + 0.14, houseZ);
 
+  // Small warm veranda lantern dot tucked under the pavilion front eave (glows at night)
+  if (mats.lantern) {
+    addBox(0.32, 0.44, 0.32, mats.lantern, x + houseW * 0.36, y + wallH - 0.35, frontZ - 0.36, false, false);
+  }
+
   // Traditional pitched hip roof overhanging the lookout veranda
   const roofH = 2.05;
   const hipGeo = new THREE.ConeGeometry(Math.SQRT1_2, roofH, 4);
@@ -303,8 +308,17 @@ export function createCliffStructures(scene) {
     }),
     window: new THREE.MeshStandardMaterial({
       color: '#2A2520',
+      emissive: '#FFBE6B',
+      emissiveIntensity: 0.0,
       roughness: 0.45,
       metalness: 0.12,
+    }),
+    lantern: new THREE.MeshStandardMaterial({
+      color: '#FFE7BD',
+      emissive: '#FFA242',
+      emissiveIntensity: 0.55,
+      roughness: 0.45,
+      metalness: 0.0,
     }),
   };
   mats.cedar.name = 'CliffCedar';
@@ -312,6 +326,7 @@ export function createCliffStructures(scene) {
   mats.roofDark.name = 'CliffPavilionRoof';
   mats.plaster.name = 'CliffPavilionPlaster';
   mats.window.name = 'CliffPavilionWindow';
+  mats.lantern.name = 'CliffPavilionLantern';
 
   const raw = new THREE.Group();
 
@@ -375,12 +390,16 @@ export function createCliffStructures(scene) {
   addCliffCatwalkSpan(raw, { x: 103, y: 38.0 }, { x: 115, y: 45.2 }, mats, { width: 2.3, isStair: true });
   addCliffCatwalkSpan(raw, { x: 115, y: 45.2 }, { x: 123, y: 45.4 }, mats, { width: 2.4, isStair: false });
 
-  // Merge all cliff catwalks, struts, stairs, guardrails, and 4 pavilions by material (~5 draw calls)
+  // Merge all cliff catwalks, struts, stairs, guardrails, and 4 pavilions by material (~6 draw calls)
   const batcher = new GeometryBatcher();
   batcher.addObjectTree(raw, { disposeSources: true, namePrefix: 'CliffCatwalks' });
 
   const cliffStructuresGroup = batcher.buildGroup('CliffStructures');
   scene.add(cliffStructuresGroup);
 
-  return { cliffStructuresGroup };
+  return {
+    cliffStructuresGroup,
+    cliffWindowMat: mats.window,
+    cliffLanternMat: mats.lantern,
+  };
 }

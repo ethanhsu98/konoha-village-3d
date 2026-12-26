@@ -149,8 +149,9 @@ function addFramedWindow(parent, x, y, z, w, h, rotY, mats) {
     g.add(m);
   };
 
-  // Recessed dark glass pane
-  push(new THREE.BoxGeometry(w, h, 0.12), mats.window, 0, 0, 0.01);
+  // Recessed glass pane (identical in day/sunset; ~70% seeded rooms glow warm amber-gold at night)
+  const glassMat = mats.pickWindowMat ? mats.pickWindowMat() : mats.window;
+  push(new THREE.BoxGeometry(w, h, 0.12), glassMat, 0, 0, 0.01);
   // Cream (#DFD5C3) perimeter mullion frame & cross muntins
   push(new THREE.BoxGeometry(w + 0.14, 0.1, 0.18), mats.mullion, 0, h * 0.5 + 0.03, 0.03);
   push(new THREE.BoxGeometry(w + 0.14, 0.1, 0.18), mats.mullion, 0, -h * 0.5 - 0.03, 0.03);
@@ -345,7 +346,7 @@ function buildArchetypeTree(spec, mats) {
     // Sliding door (shoji/lattice) timber framing on front (+Z)
     const doorW = Math.min(3.8, w * 0.52);
     addBox(doorW + 0.24, 2.25, 0.14, mats.timber, 0, 1.15, d * 0.5 + 0.03);
-    addBox(doorW, 2.05, 0.18, mats.window, 0, 1.12, d * 0.5 + 0.04, 0, false, false);
+    addBox(doorW, 2.05, 0.18, mats.pickWindowMat ? mats.pickWindowMat() : mats.window, 0, 1.12, d * 0.5 + 0.04, 0, false, false);
     for (let s = -2; s <= 2; s++) {
       addBox(0.08, 2.05, 0.22, mats.mullion, (s / 2.5) * (doorW * 0.5), 1.12, d * 0.5 + 0.05, 0, false, false);
     }
@@ -642,6 +643,7 @@ function buildIchirakuRamen(batcher, mats, lanternEmissiveMat) {
   }
 
   // 2 small red/white hanging paper lanterns (chochin) flanking the shopfront under the awning
+  const ichirakuLanternPositions = [];
   for (const lx of [-w * 0.42, w * 0.42]) {
     const lz = d * 0.5 + 0.75;
     const ly = bodyH - 0.78;
@@ -653,6 +655,9 @@ function buildIchirakuRamen(batcher, mats, lanternEmissiveMat) {
     bulb.position.set(lx, ly, lz);
     raw.add(bulb);
 
+    // Compute world position of each shopfront lantern (rotY = -PI/2 maps local (lx, ly, lz) -> world (-lz, ly, lx))
+    ichirakuLanternPositions.push(new THREE.Vector3(x - lz, y + ly, z + lx));
+
     // Red top/bottom lantern bands & dark caps
     for (const dy of [-0.24, 0.24]) {
       const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.18, 0.07, 12), mats.roofs.terracotta);
@@ -663,10 +668,12 @@ function buildIchirakuRamen(batcher, mats, lanternEmissiveMat) {
 
   batcher.addObjectTree(raw, { disposeSources: true, namePrefix: 'IchirakuRamen' });
 
-  // Standalone crisp 512x512 textured noren curtain mesh (1 draw call)
+  // Standalone crisp 512x512 textured noren curtain mesh (1 draw call; softly backlit at night)
   const norenTex = makeIchirakuNorenTexture(512);
   const norenMat = new THREE.MeshStandardMaterial({
     map: norenTex,
+    emissive: '#FFB96B',
+    emissiveIntensity: 0.0,
     roughness: 0.9,
     metalness: 0.0,
     side: THREE.DoubleSide,
@@ -685,6 +692,9 @@ function buildIchirakuRamen(batcher, mats, lanternEmissiveMat) {
 
   return {
     norenMesh,
+    ichirakuInteriorMat: warmBackMat,
+    ichirakuNorenMat: norenMat,
+    lanternPositions: ichirakuLanternPositions,
     footprint: {
       index: 0,
       name: 'IchirakuRamen',
@@ -706,7 +716,25 @@ function buildIchirakuRamen(batcher, mats, lanternEmissiveMat) {
 // Street Life: Utility Poles, Catenary Lines, Instanced Lanterns, Banners & Crates
 // ---------------------------------------------------------------------------
 
-function buildStreetLife(batcher, mats, lanternEmissiveMat) {
+function makeStreetHaloTexture(size = 128) {
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const ctx = c.getContext('2d');
+  const cx = size * 0.5;
+  const g = ctx.createRadialGradient(cx, cx, 3, cx, cx, cx - 2);
+  g.addColorStop(0.0, 'rgba(255, 224, 148, 0.92)');
+  g.addColorStop(0.35, 'rgba(255, 166, 70, 0.45)');
+  g.addColorStop(0.7, 'rgba(255, 120, 36, 0.12)');
+  g.addColorStop(1.0, 'rgba(255, 96, 20, 0.0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, size, size);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function buildStreetLife(batcher, mats, lanternEmissiveMat, extraLanternPositions = []) {
   const streetGroup = new THREE.Group();
   streetGroup.name = 'VillageStreetLife';
 
@@ -964,7 +992,39 @@ function buildStreetLife(batcher, mats, lanternEmissiveMat) {
   streetGroup.add(bodyInst);
   streetGroup.add(capInst);
 
-  return streetGroup;
+  // Lightweight additive radial glow halo sprites on key avenue lanterns + Ichiraku lanterns (hidden in daytime)
+  const streetHaloMat = new THREE.SpriteMaterial({
+    map: makeStreetHaloTexture(128),
+    color: '#FFB45A',
+    transparent: true,
+    opacity: 0.0,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const streetHaloGroup = new THREE.Group();
+  streetHaloGroup.name = 'StreetLanternHalos';
+  streetHaloGroup.visible = false;
+
+  // Select 3 evenly spaced key lanterns per span (indices 1, 3, 5 -> 18 sprites) + Ichiraku lanterns
+  for (let i = 0; i < count; i++) {
+    const posInSpan = i % 7;
+    if (posInSpan === 1 || posInSpan === 3 || posInSpan === 5) {
+      const t = lanternTransforms[i];
+      const sprite = new THREE.Sprite(streetHaloMat);
+      sprite.position.set(t.x, t.y, t.z);
+      sprite.scale.set(2.35, 2.35, 1);
+      streetHaloGroup.add(sprite);
+    }
+  }
+  for (const pos of extraLanternPositions) {
+    const sprite = new THREE.Sprite(streetHaloMat);
+    sprite.position.copy(pos);
+    sprite.scale.set(2.2, 2.2, 1);
+    streetHaloGroup.add(sprite);
+  }
+  streetGroup.add(streetHaloGroup);
+
+  return { streetGroup, streetHaloGroup, streetHaloMat };
 }
 
 // ---------------------------------------------------------------------------
@@ -980,9 +1040,31 @@ function buildStreetLife(batcher, mats, lanternEmissiveMat) {
  */
 export function createVillage(scene) {
   const rng = mulberry32(20260303);
+  // Independent PRNG for ~70% seeded night-lit windows so the 112 building placements remain bit-for-bit identical
+  const winRng = mulberry32(991043);
 
   const villageRoot = new THREE.Group();
   villageRoot.name = 'VillageRoot';
+
+  const windowDarkMat = new THREE.MeshStandardMaterial({
+    color: '#242B31',
+    roughness: 0.32,
+    metalness: 0.24,
+  });
+  const windowLitMat = new THREE.MeshStandardMaterial({
+    color: '#242B31',
+    emissive: '#FFBE6B',
+    emissiveIntensity: 0.0,
+    roughness: 0.32,
+    metalness: 0.24,
+  });
+  const windowLitWarmMat = new THREE.MeshStandardMaterial({
+    color: '#242B31',
+    emissive: '#FFA852',
+    emissiveIntensity: 0.0,
+    roughness: 0.32,
+    metalness: 0.24,
+  });
 
   // Shared Stage 2A/3 calibrated PBR materials (zero 404 fetches)
   const mats = {
@@ -991,7 +1073,15 @@ export function createVillage(scene) {
     mullion: createPBRMaterial('white_stucco', { color: '#DFD5C3', roughness: 0.84, metalness: 0.0 }),
     timber: createPBRMaterial('dark_planks', { color: '#4A372B', roughness: 0.86, metalness: 0.02 }),
     stone: createPBRMaterial('cobblestone_01', { color: '#7D7870', roughness: 0.94, metalness: 0.0 }),
-    window: new THREE.MeshStandardMaterial({ color: '#242B31', roughness: 0.32, metalness: 0.24 }),
+    window: windowDarkMat,
+    windowLit: windowLitMat,
+    windowLitWarm: windowLitWarmMat,
+    pickWindowMat() {
+      const r = winRng();
+      if (r < 0.42) return windowLitMat;      // ~42% warm amber-gold lit at night
+      if (r < 0.70) return windowLitWarmMat;  // ~28% slightly deeper golden glow at night (~70% total lit!)
+      return windowDarkMat;                   // ~30% dark/asleep at night
+    },
     metal: new THREE.MeshStandardMaterial({ color: '#8E969C', roughness: 0.42, metalness: 0.58 }),
     crate: createPBRMaterial('dark_planks', { color: '#9E7C52', roughness: 0.88, metalness: 0.0 }),
     bannerRed: new THREE.MeshStandardMaterial({ color: '#9B3126', roughness: 0.88 }),
@@ -1009,7 +1099,9 @@ export function createVillage(scene) {
   mats.mullion.name = 'VillageMullion';
   mats.timber.name = 'VillageTimber';
   mats.stone.name = 'VillageStone';
-  mats.window.name = 'VillageWindow';
+  mats.window.name = 'VillageWindowDark';
+  windowLitMat.name = 'VillageWindowLit';
+  windowLitWarmMat.name = 'VillageWindowLitWarm';
   mats.metal.name = 'VillageGalvanized';
   mats.crate.name = 'VillageCrates';
   mats.bannerRed.name = 'BannerRed';
@@ -1022,7 +1114,7 @@ export function createVillage(scene) {
 
   const lanternEmissiveMat = new THREE.MeshStandardMaterial({
     color: '#FFE7BD',
-    emissive: '#FF9838',
+    emissive: '#FF9B3D',
     emissiveIntensity: 0.62,
     roughness: 0.48,
     metalness: 0.0,
@@ -1192,10 +1284,15 @@ export function createVillage(scene) {
     }
   }
 
-  // 4. Add street life (utility poles, sagging wires, instanced lantern strings, banners, crates)
-  const streetLifeGroup = buildStreetLife(buildingBatcher, mats, lanternEmissiveMat);
+  // 4. Add street life (utility poles, sagging wires, instanced lantern strings, halos, banners, crates)
+  const { streetGroup: streetLifeGroup, streetHaloGroup, streetHaloMat } = buildStreetLife(
+    buildingBatcher,
+    mats,
+    lanternEmissiveMat,
+    ichiraku.lanternPositions
+  );
 
-  // Merge all buildings + Ichiraku + static street props by material into ~14 draw calls!
+  // Merge all buildings + Ichiraku + static street props by material into ~16 draw calls!
   villageRoot.add(buildingBatcher.buildGroup('MergedVillageBuildingsAndProps'));
   villageRoot.add(ichiraku.norenMesh);
   villageRoot.add(streetLifeGroup);
@@ -1207,5 +1304,11 @@ export function createVillage(scene) {
     houseFootprints,
     buildingCount: houseFootprints.length,
     lanternEmissiveMat,
+    villageWindowLitMat: windowLitMat,
+    villageWindowLitWarmMat: windowLitWarmMat,
+    ichirakuInteriorMat: ichiraku.ichirakuInteriorMat,
+    ichirakuNorenMat: ichiraku.ichirakuNorenMat,
+    streetHaloGroup,
+    streetHaloMat,
   };
 }

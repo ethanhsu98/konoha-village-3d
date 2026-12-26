@@ -289,33 +289,33 @@ function generateSlotCanvases(slotName, size) {
         b = clamp(Math.round(224 * baseShade - moss * 32), 102, 244);
         rough = clamp(Math.round(206 + mortar * 46 + (1 - grit) * 24), 175, 255);
       } else {
-        // ground_soil: fine packed-earth, dry-grass micro-variation & micro-pebble grit
-        normalStrength = 2.65;
+        // ground_soil: fine packed-earth, rich woodland moss/dry-grass foliage micro-noise & micro-pebbles
+        normalStrength = 2.75;
         const soil = tileFbm(u, v, 6, 6, 3, 281);
         const midEarth = tileFbm(u, v, 16, 16, 3, 287);
         const grass = tileFbm(u, v, 12, 12, 3, 293);
-        const fineGrass = tileFbm(u, v, 28, 28, 2, 299);
+        const fineGrass = tileFbm(u, v, 32, 32, 2, 299);
         const pebbles = tileNoise(u, v, 48, 48, 307);
-        const microGrit = tileNoise(u, v, 96, 96, 313);
+        const microFoliage = tileNoise(u, v, 96, 96, 313);
         const pebbleBump = pebbles > 0.78 ? (pebbles - 0.78) * 3.1 : 0.0;
-        const grassMask = clamp((grass * 0.68 + fineGrass * 0.32 - 0.48) * 2.8, 0, 1);
+        const grassMask = clamp((grass * 0.62 + fineGrass * 0.38 - 0.44) * 2.9, 0, 1);
 
         h = clamp(
           0.45 +
             (soil - 0.5) * 0.22 +
             (midEarth - 0.5) * 0.2 +
-            (microGrit - 0.5) * 0.12 +
-            pebbleBump * 0.42 +
-            grassMask * 0.12,
+            (microFoliage - 0.5) * 0.16 +
+            pebbleBump * 0.4 +
+            grassMask * 0.15,
           0,
           1
         );
         const baseLum =
-          222 + (soil - 0.5) * 28 + (midEarth - 0.5) * 26 + (microGrit - 0.5) * 18 + pebbleBump * 20;
-        r = clamp(Math.round(baseLum - grassMask * 26), 135, 250);
-        g = clamp(Math.round(baseLum * 0.99 - grassMask * 7), 142, 250);
-        b = clamp(Math.round(baseLum * 0.93 - grassMask * 30), 128, 244);
-        rough = clamp(Math.round(224 + (1 - midEarth) * 22 + (1 - microGrit) * 10), 205, 255);
+          218 + (soil - 0.5) * 28 + (midEarth - 0.5) * 26 + (microFoliage - 0.5) * 22 + pebbleBump * 18;
+        r = clamp(Math.round(baseLum - grassMask * 32), 125, 248);
+        g = clamp(Math.round(baseLum * 0.995 - grassMask * 8), 136, 250);
+        b = clamp(Math.round(baseLum * 0.92 - grassMask * 36), 118, 242);
+        rough = clamp(Math.round(226 + (1 - midEarth) * 20 + (1 - microFoliage) * 12), 205, 255);
       }
 
       heights[pIdx] = h;

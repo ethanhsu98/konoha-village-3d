@@ -205,23 +205,53 @@ controls.addEventListener('start', () => {
 // Build Stage 4A modular world assemblies
 // ---------------------------------------------------------------------------
 
-const { updateTerrain } = createTerrain(scene);
-const { towerGroup } = createHokageTower(scene);
-const { updateBridgeAndWaterfront, lanternCoreMaterial, clearedMoorings } = createBridgesAndWaterfront(scene);
+const { updateTerrain, syncTerrainLighting } = createTerrain(scene);
+const { towerGroup, towerWindowMat } = createHokageTower(scene);
+const {
+  updateBridgeAndWaterfront,
+  lanternCoreMaterial,
+  bridgeHaloGroup,
+  bridgeHaloMat,
+  clearedMoorings,
+} = createBridgesAndWaterfront(scene);
 const { waterGroup, updateWater, syncLighting: syncWaterLighting } = createCanalWater(scene, {
   sunDirection: lighting.sunDirection,
   clearedMoorings,
   fogColor: LIGHTING_PRESETS.afternoon.fog.color,
   fogDensity: LIGHTING_PRESETS.afternoon.fog.density,
 });
-syncWaterLighting(lighting);
-const { cliffStructuresGroup } = createCliffStructures(scene);
-const { villageRoot, houseFootprints, buildingCount, lanternEmissiveMat } = createVillage(scene);
+const { cliffStructuresGroup, cliffWindowMat, cliffLanternMat } = createCliffStructures(scene);
+const {
+  villageRoot,
+  houseFootprints,
+  buildingCount,
+  lanternEmissiveMat,
+  villageWindowLitMat,
+  villageWindowLitWarmMat,
+  ichirakuInteriorMat,
+  ichirakuNorenMat,
+  streetHaloGroup,
+  streetHaloMat,
+} = createVillage(scene);
 createPlaceholders(scene);
 
-// Register emissive lantern materials for Stage 4B sunset warmth & Stage 4C night scaling
-lighting.registerLanternMaterial(lanternCoreMaterial);
-lighting.registerLanternMaterial(lanternEmissiveMat);
+// Register Stage 4C emissive materials (day/sunset windows stay dark; warm amber-gold glow in Night)
+lighting.registerEmissiveMaterial(lanternEmissiveMat, { afternoon: 0.62, sunset: 1.55, night: 2.5 });
+lighting.registerEmissiveMaterial(lanternCoreMaterial, { afternoon: 0.65, sunset: 1.55, night: 2.4 });
+lighting.registerEmissiveMaterial(cliffLanternMat, { afternoon: 0.55, sunset: 1.35, night: 2.4 });
+lighting.registerEmissiveMaterial(villageWindowLitMat, { afternoon: 0.0, sunset: 0.0, night: 1.78 });
+lighting.registerEmissiveMaterial(villageWindowLitWarmMat, { afternoon: 0.0, sunset: 0.0, night: 2.15 });
+lighting.registerEmissiveMaterial(towerWindowMat, { afternoon: 0.0, sunset: 0.0, night: 1.95 });
+lighting.registerEmissiveMaterial(cliffWindowMat, { afternoon: 0.0, sunset: 0.0, night: 1.75 });
+lighting.registerEmissiveMaterial(ichirakuInteriorMat, { afternoon: 0.42, sunset: 0.72, night: 2.2 });
+lighting.registerEmissiveMaterial(ichirakuNorenMat, { afternoon: 0.0, sunset: 0.06, night: 0.45 });
+
+// Register lightweight additive glow halos around bridge corner lanterns & key street lanterns
+lighting.registerHaloGroup(bridgeHaloGroup, bridgeHaloMat, { sunsetOpacity: 0.16, nightOpacity: 0.78 });
+lighting.registerHaloGroup(streetHaloGroup, streetHaloMat, { sunsetOpacity: 0.12, nightOpacity: 0.66 });
+
+syncTerrainLighting(lighting);
+syncWaterLighting(lighting);
 
 // ---------------------------------------------------------------------------
 // Optimized Zone Overlay (merged pads & merged wireframes -> ~13 draw calls)
@@ -455,6 +485,7 @@ function selectLightingPreset(presetId, duration = 600) {
   const cfg = LIGHTING_PRESETS[presetId];
   if (!cfg) return;
   lighting.applyPreset(presetId, { duration });
+  syncTerrainLighting(lighting);
   syncWaterLighting(lighting);
 
   for (const btn of lightingButtons) {
@@ -567,7 +598,8 @@ function animate(now) {
     }
   }
 
-  if (lighting.update(now)) {
+  if (lighting.update(now, elapsed)) {
+    syncTerrainLighting(lighting);
     syncWaterLighting(lighting);
   }
 
