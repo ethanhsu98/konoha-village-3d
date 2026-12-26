@@ -1,9 +1,13 @@
 import * as THREE from 'three';
+import {
+  GeometryBatcher,
+  createPBRMaterial,
+  ensureUV1,
+} from './assets.js';
 
 /**
  * World coordinate system: 1 unit = 1 meter.
- * Stage 1 Hokage monument slot count — change to 5 or 7 in later stages
- * to recompute evenly spaced mounting anchors across the cliff recess.
+ * 5 Hokage monument slots (1st through 5th Hokage) spaced evenly across X: [-60, +60].
  */
 export const HOKAGE_SLOT_COUNT = 5;
 
@@ -20,7 +24,7 @@ const RECESS_BOUNDS = Object.freeze({
 
 function buildHokageSlots(count) {
   const recessWidth = RECESS_BOUNDS.xMax - RECESS_BOUNDS.xMin;
-  // Keep 6m margin at each end of the carved recess strip (usable 108m on 120m recess -> X = -46, -23, 0, +23, +46 for 5x16m slabs).
+  // 6m margin at each end of the 120m recess -> X = -46, -23, 0, +23, +46 for 5x16m slabs
   const usableWidth = recessWidth - 12;
   const maxSlotW = count > 1 ? Math.min(SLOT_WIDTH, (usableWidth - (count - 1) * 2.0) / count) : SLOT_WIDTH;
   const centerSpan = count === 1 ? 0 : usableWidth - maxSlotW;
@@ -45,7 +49,7 @@ export const STAGE_ANCHORS = {
   recessBounds: RECESS_BOUNDS,
   hokageSlots: buildHokageSlots(HOKAGE_SLOT_COUNT),
   plaza: { x: 0, y: 3.6, z: -24, radius: 18 },
-  hokageTower: { x: 0, y: 4.0, z: -24, baseRadius: 11 },
+  hokageTower: { x: 0, y: 4.0, z: -24, baseRadius: 11, baseDiameter: 22 },
   canal: { xMin: -130, xMax: 130, zMin: 44, zMax: 62, waterY: 0.0, bankY: 2.0, bedY: -1.4 },
   mainBridge: { x: 0, zStart: 43, zEnd: 63, width: 8, peakY: 4.6 },
   sideBridges: [
@@ -54,7 +58,7 @@ export const STAGE_ANCHORS = {
   ],
   boatMoorings: [
     { x: -11.5, y: 0.0, z: 58.6, rotY: 0.04, hasCanopy: true, bank: 'south', stepX: -11.5, stepZ: 62.0 },
-    { x: 15.0, y: 0.0, z: 46.5, rotY: -0.05, hasCanopy: true, bank: 'north', stepX: 15.0, stepZ: 44.0 },
+    { x: 15.0, y: 0.0, z: 46.5, rotY: -0.05, hasCanopy: false, bank: 'north', stepX: 15.0, stepZ: 44.0 },
     { x: 31.0, y: 0.0, z: 58.7, rotY: 0.03, hasCanopy: false, bank: 'south', stepX: 31.0, stepZ: 62.0 },
   ],
   mainAvenue: { halfWidth: 4.5, northStartZ: -8, northEndZ: 44, southStartZ: 62, southEndZ: 95 },
@@ -125,11 +129,92 @@ function fbm2D(x, y, octaves = 4) {
   return value / norm;
 }
 
+/**
+ * Computes the cliff crest elevation at a given X.
+ * Main cliff spans X: [-125, +125] at Y: 66–76m, then smoothly tapers down into
+ * flanking mountainside slopes across |x| ∈ [125, 175] with zero hard vertical cutoffs.
+ */
 function cliffCrestHeight(x) {
-  const broad = fbm2D(x * 0.018, 1.7, 4) * 4.4;
-  const crag = noise2D(x * 0.072, 3.1) * 1.6;
-  const shoulderDip = -smoothstep(108, 145, Math.abs(x)) * 5.0;
-  return clamp(70.8 + broad + crag + shoulderDip, 66.0, 76.0);
+  const broad = fbm2D(x * 0.018, 1.7, 4) * 4.6;
+  const crag = noise2D(x * 0.068, 3.1) * 1.8;
+  const mainCrest = clamp(71.0 + broad + crag, 66.0, 76.0);
+
+  const outerTaper = smoothstep(118, 174, Math.abs(x));
+  const flankSlope = lerp(mainCrest, 16.0 + fbm2D(x * 0.03, 5.2, 3) * 4.0, outerTaper * outerTaper);
+  return flankSlope;
+}
+
+/**
+ * Shared parametric cliff wall surface evaluator.
+ * Used both by buildSandstoneCliff() and exported via getCliffSurfaceZ(x, y)
+ * so cliffside catwalks, diagonal struts, stairs, and pavilions embed solidly into rock.
+ */
+function evaluateCliffFrontFace(x, y, crest) {
+  const f = clamp((y - 4.0) / Math.max(1.0, crest - 4.0), 0, 1);
+
+  // Gentle inward batter toward top crest
+  const baseZ = lerp(-51.6, -61.5, Math.pow(f, 0.92));
+
+  // Smoothly curve outer ends (|x| > 108) back into the rear mountainside (eliminates hard cliff ends)
+  const outerCurve = smoothstep(106, 174, Math.abs(x));
+  const curvedBackZ = -outerCurve * outerCurve * 56.0;
+
+  // Domain-warped strata (breaks up repetitive horizontal striping into natural fractured bedding)
+  const warpX = fbm2D(x * 0.024 + 3.1, y * 0.022, 3);
+  const yWarped = y + warpX * 6.4;
+  const bedding =
+    Math.sin(yWarped * 0.34 + noise2D(x * 0.045, y * 0.03) * 1.4) * 0.95 +
+    Math.sin(yWarped * 0.88 + warpX * 2.2) * 0.42;
+
+  // Irregular fractured rock overhangs (patchy jutting sandstone ledges rather than uniform bars)
+  const overhangPatch = smoothstep(0.08, 0.62, fbm2D(x * 0.038 - 1.4, y * 0.045 + 0.7, 3));
+  const overhangShelf = Math.max(0, Math.sin(yWarped * 0.46)) * overhangPatch * 2.35;
+
+  // Deep vertical fissure crevices & columnar jointing
+  const fissureRaw = Math.abs(fbm2D(x * 0.068 + 0.5, y * 0.012, 4));
+  const fissureCut = -Math.pow(clamp(1.0 - fissureRaw * 2.4, 0, 1), 1.6) * 4.4;
+  const verticalGullies = fbm2D(x * 0.042, y * 0.014, 4) * 3.6;
+  const cragDetail = fbm2D(x * 0.14, y * 0.085, 3) * 1.55;
+
+  const erosionZ = verticalGullies + fissureCut + cragDetail;
+  let faceZ = baseZ + curvedBackZ + bedding + overhangShelf + erosionZ;
+
+  // Anchor cliff foot cleanly into ground level at Y=4.5m
+  const footEase = smoothstep(0.0, 0.1, f);
+  faceZ = lerp(-51.6 + curvedBackZ, faceZ, footEase);
+
+  // Clean carved recessed monument strip along X: [-60, +60], Y: 36–58m, Z ≈ -56m
+  // Back wall sits at Z = -58.0m so 4m-deep slabs centered at Z = -56.0m mount flush.
+  const recessMask = smoothBox(x, -61.5, 61.5, 3.2) * smoothBox(y, 35.2, 58.8, 2.5);
+  const subtleFlatGrain = fbm2D(x * 0.09, y * 0.09, 2) * 0.16;
+  const recessWallZ = -58.0 + subtleFlatGrain;
+  faceZ = lerp(faceZ, recessWallZ, recessMask);
+
+  // Subtle architectural rock ledge below Y=35.5m and brow overhang above Y=59m
+  const lowerLedge = smoothBox(x, -63, 63, 4.0) * smoothBox(y, 32.0, 35.2, 1.4);
+  const upperBrow = smoothBox(x, -64, 64, 4.5) * smoothBox(y, 58.8, 62.5, 1.6);
+  faceZ += (lowerLedge * 1.25 + upperBrow * 1.75) * (1 - recessMask);
+
+  const ridgeFactor = clamp((overhangShelf + bedding + verticalGullies * 0.55) / 3.8, 0, 1) * (1 - recessMask * 0.85);
+  const creviceFactor = clamp((-erosionZ - 0.5) / 4.8, 0, 1) * (1 - recessMask * 0.9);
+  const deepFissureFactor = clamp((-fissureCut) / 3.6, 0, 1) * (1 - recessMask * 0.92);
+
+  return {
+    z: faceZ,
+    recessMask,
+    ridgeFactor,
+    creviceFactor,
+    deepFissureFactor,
+  };
+}
+
+/**
+ * Returns the front cliff rock face Z coordinate at any (x, y) on the cliff face.
+ * Used by cliffStructures.js to firmly embed catwalks, diagonal struts, and pavilions into rock.
+ */
+export function getCliffSurfaceZ(x, y) {
+  const crest = cliffCrestHeight(x);
+  return evaluateCliffFrontFace(x, y, crest).z;
 }
 
 // ---------------------------------------------------------------------------
@@ -246,11 +331,12 @@ function makeGrainBumpTexture(size = 256) {
   const img = ctx.createImageData(size, size);
 
   for (let y = 0; y < size; y++) {
-    const strata = Math.sin((y / size) * Math.PI * 16) * 20;
     for (let x = 0; x < size; x++) {
       const idx = (y * size + x) * 4;
-      const n = noise2D(x * 0.08, y * 0.14) * 32 + noise2D(x * 0.25, y * 0.25) * 16;
-      const v = clamp(Math.round(128 + strata + n), 0, 255);
+      const warp = noise2D(x * 0.04, y * 0.04) * 14;
+      const crack = Math.abs(noise2D(x * 0.12, y * 0.03)) * -26;
+      const grain = noise2D(x * 0.09, y * 0.14 + warp * 0.04) * 28 + noise2D(x * 0.28, y * 0.28) * 18;
+      const v = clamp(Math.round(134 + grain + crack), 0, 255);
       img.data[idx] = v;
       img.data[idx + 1] = v;
       img.data[idx + 2] = v;
@@ -262,7 +348,7 @@ function makeGrainBumpTexture(size = 256) {
   const tex = new THREE.CanvasTexture(canvas);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(6, 3);
+  tex.repeat.set(7, 4);
   return tex;
 }
 
@@ -323,7 +409,6 @@ function makePlazaRadialTexture(size = 512) {
     ctx.stroke();
   });
 
-  // Subtle radial paving joints
   ctx.strokeStyle = 'rgba(72, 66, 58, 0.25)';
   ctx.lineWidth = 2;
   for (let i = 0; i < 32; i++) {
@@ -362,7 +447,6 @@ function makeStoneWallTexture(width = 512, height = 256) {
     }
   }
 
-  // Subtle dark mossy waterline tint along lower 42% of canal wall
   const grad = ctx.createLinearGradient(0, height * 0.45, 0, height);
   grad.addColorStop(0, 'rgba(32, 48, 42, 0)');
   grad.addColorStop(0.55, 'rgba(28, 46, 40, 0.42)');
@@ -384,7 +468,6 @@ function makeWaterNormalTexture(size = 256, seedOffset = 0) {
     const ny = (y / size) * Math.PI * 2;
     for (let x = 0; x < size; x++) {
       const nx = (x / size) * Math.PI * 2;
-      // Tileable multi-directional ripple field
       const w1 = Math.sin(nx * 2 + ny * 3 + seedOffset) * 0.42;
       const w2 = Math.sin(nx * 5 - ny * 4 + seedOffset * 1.7) * 0.26;
       const w3 = Math.cos(nx * 9 + ny * 7 - seedOffset * 0.9) * 0.14;
@@ -398,7 +481,7 @@ function makeWaterNormalTexture(size = 256, seedOffset = 0) {
   canvas.height = size;
   const ctx = canvas.getContext('2d');
   const img = ctx.createImageData(size, size);
-  const strength = 2.1;
+  const strength = 2.0;
 
   for (let y = 0; y < size; y++) {
     const yUp = (y - 1 + size) % size;
@@ -432,9 +515,9 @@ function makeWaterNormalTexture(size = 256, seedOffset = 0) {
 // ---------------------------------------------------------------------------
 
 /**
- * Builds the high-resolution parametric sandstone cliff wall (X: [-145, 145], Z: [-115, -52])
- * with layered horizontal rock strata, vertical fBM erosion crevices, and a clean flat-ish
- * recessed monument strip at X: [-48, +48], Y: 36–58m, Z ≈ -56m (strictly zero carved faces).
+ * High-resolution parametric sandstone cliff (X: [-174, +174]) with natural fractured
+ * rock strata, vertical fissure crevices, subtle overhangs, calibrated sandstone vertex colors,
+ * and smoothly curved/tapered outer wings that blend into the mountainside (zero grey end slabs).
  */
 function buildSandstoneCliff(grainBump) {
   const segX = 280;
@@ -448,76 +531,51 @@ function buildSandstoneCliff(grainBump) {
   const colors = new Float32Array(vertCount * 3);
   const indices = [];
 
-  const cLight = new THREE.Color('#C8AE8C');
-  const cMid = new THREE.Color('#B49876');
-  const cCrevice = new THREE.Color('#7D664E');
-  const cRecess = new THREE.Color('#A69276');
-  const cRim = new THREE.Color('#928668');
+  // Calibrated Stage 2A sandstone palette
+  const cLit = new THREE.Color('#C8B08E');
+  const cRidge = new THREE.Color('#D8C3A5');
+  const cCrevice = new THREE.Color('#6E5D4B');
+  const cDeep = new THREE.Color('#4E4237');
+  const cRecess = new THREE.Color('#B59F81');
+  const cRimMoss = new THREE.Color('#6D7659');
   const tmpColor = new THREE.Color();
 
   for (let iv = 0; iv <= segV; iv++) {
     const v = iv / segV;
     for (let ix = 0; ix <= segX; ix++) {
       const u = ix / segX;
-      const x = lerp(-145, 145, u);
+      const x = lerp(-174, 174, u);
       const crest = cliffCrestHeight(x);
+      const outerCurve = smoothstep(106, 174, Math.abs(x));
+      const curvedBackZ = -outerCurve * outerCurve * 56.0;
 
       let y;
       let z;
+      let ridgeFactor = 0;
       let creviceFactor = 0;
+      let deepFissureFactor = 0;
       let recessMask = 0;
       let plateauMask = 0;
 
       if (v <= 0.72) {
-        // Front vertical cliff face sweeping from base (Y=4.5, Z≈-52) to crest (Y=66..76, Z≈-62)
         const f = v / 0.72;
         y = lerp(4.0, crest, f);
-
-        // Gentle inward batter toward top crest
-        let baseZ = lerp(-51.6, -61.5, Math.pow(f, 0.92));
-
-        // Layered horizontal sedimentary rock strata
-        const strataWave =
-          Math.sin(y * 0.52 + noise2D(x * 0.03, y * 0.05) * 0.65) * 1.15 +
-          Math.sin(y * 1.25) * 0.42;
-        const shelfStep = (Math.floor(y / 8.5) % 2 === 0 ? 0.55 : -0.45) * Math.sin((y % 8.5) / 8.5 * Math.PI);
-
-        // Anisotropic vertical fBM erosion fissures
-        const verticalGullies = fbm2D(x * 0.055, y * 0.013, 4);
-        const cragDetail = fbm2D(x * 0.16, y * 0.09, 3);
-        const erosionZ = verticalGullies * 4.2 + cragDetail * 1.5;
-
-        // Wing shoulders curve forward subtly near outer X edges for natural framing
-        const wingAdvance = smoothstep(82, 138, Math.abs(x)) * 4.8 * (1 - f * 0.35);
-
-        let faceZ = baseZ + strataWave + shelfStep + erosionZ + wingAdvance;
-
-        // Attenuate displacement at the foot so cliff anchors solidly into Y=4.5m ground
-        const footEase = smoothstep(0.0, 0.11, f);
-        faceZ = lerp(-51.6, faceZ, footEase);
-
-        // Clean carved recessed monument strip along X: [-60, +60], Y: 36–58m, Z ≈ -56m
-        // Back wall sits at Z = -58.0m so 4m-deep slabs centered at Z = -56.0m mount flush.
-        recessMask = smoothBox(x, -61.5, 61.5, 3.2) * smoothBox(y, 35.2, 58.8, 2.5);
-        const subtleFlatGrain = fbm2D(x * 0.09, y * 0.09, 2) * 0.18;
-        const recessWallZ = -58.0 + subtleFlatGrain;
-        faceZ = lerp(faceZ, recessWallZ, recessMask);
-
-        // Slight architectural rock ledge below Y=35.5m and brow overhang above Y=59m
-        const lowerLedge = smoothBox(x, -63, 63, 4.0) * smoothBox(y, 32.0, 35.2, 1.4);
-        const upperBrow = smoothBox(x, -64, 64, 4.5) * smoothBox(y, 58.8, 62.5, 1.6);
-        faceZ += (lowerLedge * 1.3 + upperBrow * 1.8) * (1 - recessMask);
-
-        z = faceZ;
-        creviceFactor = clamp((-erosionZ - 0.8) / 4.2, 0, 1) * (1 - recessMask * 0.9);
+        const evalFace = evaluateCliffFrontFace(x, y, crest);
+        z = evalFace.z;
+        recessMask = evalFace.recessMask;
+        ridgeFactor = evalFace.ridgeFactor;
+        creviceFactor = evalFace.creviceFactor;
+        deepFissureFactor = evalFace.deepFissureFactor;
       } else {
-        // Craggy cliff-top plateau receding from Z≈-61.5 back to Z=-115
+        // Craggy cliff-top plateau receding back into mountainside
         const p = (v - 0.72) / 0.28;
-        plateauMask = smoothstep(0.0, 0.18, p);
-        z = lerp(-61.5, -115.0, p);
-        const topRelief = fbm2D(x * 0.032, z * 0.036, 4) * 3.8 * smoothstep(0.0, 0.25, p);
-        y = crest + topRelief + p * 3.0;
-        creviceFactor = clamp((-topRelief) / 4.0, 0, 0.45);
+        plateauMask = smoothstep(0.0, 0.2, p);
+        const startZ = -61.5 + curvedBackZ;
+        z = lerp(startZ, -135.0, p);
+        const topRelief = fbm2D(x * 0.032, z * 0.036, 4) * 4.2 * smoothstep(0.0, 0.25, p);
+        const outerDrop = outerCurve * p * 10.0;
+        y = Math.max(2.5, crest + topRelief + p * 3.5 - outerDrop);
+        creviceFactor = clamp((-topRelief) / 4.2, 0, 0.45);
       }
 
       const vi = iv * cols + ix;
@@ -525,15 +583,16 @@ function buildSandstoneCliff(grainBump) {
       positions[vi * 3 + 1] = y;
       positions[vi * 3 + 2] = z;
 
-      uvs[vi * 2] = u * 8.0;
-      uvs[vi * 2 + 1] = v * 4.0;
+      uvs[vi * 2] = u * 9.0;
+      uvs[vi * 2 + 1] = v * 4.5;
 
-      // Strata-aware vertex coloring
-      const strataBand = clamp(0.5 + 0.5 * Math.sin(y * 0.58 + noise2D(x * 0.04, y * 0.04) * 0.9), 0, 1);
-      tmpColor.copy(cMid).lerp(cLight, strataBand * 0.72);
-      tmpColor.lerp(cCrevice, creviceFactor * 0.78);
-      tmpColor.lerp(cRecess, recessMask * 0.85);
-      tmpColor.lerp(cRim, plateauMask * 0.55);
+      // Natural sandstone vertex coloring (no uniform stripes)
+      const rockMottle = clamp(0.5 + 0.5 * fbm2D(x * 0.045 + 1.2, y * 0.055 - 0.8, 3), 0, 1);
+      tmpColor.copy(cLit).lerp(cRidge, clamp(ridgeFactor * 0.85 + rockMottle * 0.25, 0, 1));
+      tmpColor.lerp(cCrevice, creviceFactor * 0.75);
+      tmpColor.lerp(cDeep, deepFissureFactor * 0.78);
+      tmpColor.lerp(cRecess, recessMask * 0.78);
+      tmpColor.lerp(cRimMoss, clamp(plateauMask * 0.62 + outerCurve * 0.32, 0, 0.72));
 
       colors[vi * 3] = tmpColor.r;
       colors[vi * 3 + 1] = tmpColor.g;
@@ -558,74 +617,68 @@ function buildSandstoneCliff(grainBump) {
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   geo.setIndex(indices);
   geo.computeVertexNormals();
+  ensureUV1(geo);
 
-  const mat = new THREE.MeshStandardMaterial({
+  const mat = createPBRMaterial('rock_06', {
     vertexColors: true,
     roughness: 0.92,
     metalness: 0.02,
     bumpMap: grainBump,
-    bumpScale: 0.35,
+    bumpScale: 0.28,
   });
 
   const cliffMesh = new THREE.Mesh(geo, mat);
   cliffMesh.name = 'SandstoneCliff';
   cliffMesh.castShadow = true;
   cliffMesh.receiveShadow = true;
-
-  // Solid side return skirts so extreme orbit angles never see open backfaces
-  const cliffGroup = new THREE.Group();
-  cliffGroup.name = 'SandstoneCliffGroup';
-  cliffGroup.add(cliffMesh);
-
-  const skirtMat = new THREE.MeshStandardMaterial({
-    color: '#9A8469',
-    roughness: 0.95,
-    metalness: 0.0,
-  });
-  for (const sideX of [-145, 145]) {
-    const skirt = new THREE.Mesh(new THREE.BoxGeometry(2, 74, 65), skirtMat);
-    skirt.position.set(sideX + (sideX > 0 ? -1 : 1), 35, -83.5);
-    skirt.receiveShadow = true;
-    cliffGroup.add(skirt);
-  }
-
-  return cliffGroup;
+  return cliffMesh;
 }
 
 /**
- * Distant misty mountain ridge backdrop on the right/rear (X: 110–260, Z: -160 to +40),
- * smoothly tapering to Y = 0 outside its ridge footprint so no cut edges show.
+ * Distant misty mountain range wrapping smoothly behind both outer cliff wings
+ * (strong right/rear mountain ridge X: 110–260, Z: -160..+40 plus gentler left/rear
+ * continuation so outer tapered cliff flanks melt into distant misty mountains).
  */
 function buildDistantMountainRidge() {
-  const segX = 80;
-  const segZ = 80;
+  const segX = 110;
+  const segZ = 72;
   const cols = segX + 1;
   const rows = segZ + 1;
-  const xMin = 92;
+  const xMin = -270;
   const xMax = 290;
-  const zMin = -185;
+  const zMin = -210;
   const zMax = 82;
 
   const positions = new Float32Array(cols * rows * 3);
   const colors = new Float32Array(cols * rows * 3);
   const indices = [];
 
-  const cLow = new THREE.Color('#4E6059');
-  const cMid = new THREE.Color('#647675');
-  const cPeak = new THREE.Color('#78888B');
+  const cLow = new THREE.Color('#53655D');
+  const cMid = new THREE.Color('#697B78');
+  const cPeak = new THREE.Color('#829292');
   const tmpColor = new THREE.Color();
 
   for (let iz = 0; iz <= segZ; iz++) {
-    const fz = iz / segZ;
-    const z = lerp(zMin, zMax, fz);
+    const z = lerp(zMin, zMax, iz / segZ);
     for (let ix = 0; ix <= segX; ix++) {
-      const fx = ix / segX;
-      const x = lerp(xMin, xMax, fx);
+      const x = lerp(xMin, xMax, ix / segX);
 
-      // Envelope peak inside X: [110, 260], Z: [-160, +40]
-      const envX = smoothstep(95, 142, x) * (1 - smoothstep(248, 288, x));
-      const envZ = smoothstep(-182, -138, z) * (1 - smoothstep(22, 78, z));
-      const envelope = envX * envZ;
+      // Right/rear primary ridge (X: 110–260, Z: -160 to +40)
+      const rightEnvX = smoothstep(95, 145, x) * (1 - smoothstep(248, 288, x));
+      const rightEnvZ = smoothstep(-205, -140, z) * (1 - smoothstep(22, 78, z));
+      const rightEnv = rightEnvX * rightEnvZ;
+
+      // Left/rear mountain wing so the tapered west cliff end blends into hills too
+      const leftEnvX = smoothstep(-265, -195, x) * (1 - smoothstep(-132, -92, x));
+      const leftEnvZ = smoothstep(-205, -145, z) * (1 - smoothstep(-20, 26, z));
+      const leftEnv = leftEnvX * leftEnvZ * 0.82;
+
+      // Distant rear mountain silhouette behind the cliff plateau
+      const rearEnvX = smoothstep(-240, -140, x) * (1 - smoothstep(140, 240, x));
+      const rearEnvZ = smoothstep(-205, -155, z) * (1 - smoothstep(-125, -95, z));
+      const rearEnv = rearEnvX * rearEnvZ * 0.78;
+
+      const envelope = clamp(Math.max(rightEnv, leftEnv, rearEnv), 0, 1);
 
       const ridgeNoise =
         0.55 +
@@ -650,7 +703,6 @@ function buildDistantMountainRidge() {
     }
   }
 
-  // Upward-facing winding (+Y)
   for (let iz = 0; iz < segZ; iz++) {
     for (let ix = 0; ix < segX; ix++) {
       const a = iz * cols + ix;
@@ -687,6 +739,7 @@ function buildGroundStrip(name, xMin, xMax, zMin, zMax, segX, segZ) {
   const cols = segX + 1;
   const rows = segZ + 1;
   const positions = new Float32Array(cols * rows * 3);
+  const uvs = new Float32Array(cols * rows * 2);
   const colors = new Float32Array(cols * rows * 3);
   const indices = [];
 
@@ -697,25 +750,27 @@ function buildGroundStrip(name, xMin, xMax, zMin, zMax, segX, segZ) {
   const tmpColor = new THREE.Color();
 
   for (let iz = 0; iz <= segZ; iz++) {
-    const z = lerp(zMin, zMax, iz / segZ);
+    const fz = iz / segZ;
+    const z = lerp(zMin, zMax, fz);
     for (let ix = 0; ix <= segX; ix++) {
-      const x = lerp(xMin, xMax, ix / segX);
+      const fx = ix / segX;
+      const x = lerp(xMin, xMax, fx);
       const y = getTerrainHeight(x, z);
 
       const vi = iz * cols + ix;
       positions[vi * 3] = x;
       positions[vi * 3 + 1] = y;
       positions[vi * 3 + 2] = z;
+      uvs[vi * 2] = fx * 14;
+      uvs[vi * 2 + 1] = fz * 10;
 
       const patch = clamp(0.5 + 0.5 * fbm2D(x * 0.042 + 4.1, z * 0.042 - 2.3, 3), 0, 1);
       tmpColor.copy(cEarth).lerp(cWarmEarth, patch * 0.65);
 
-      // Subtle mossy/grassy courtyard tints outside roads and canal apron
       const grassPatch = smoothstep(0.52, 0.78, patch) * (isRoadOrPlaza(x, z) ? 0.0 : 1.0);
       const cliffSkirtMoss = smoothstep(-40, -51, z) * 0.35;
       tmpColor.lerp(cMoss, clamp(grassPatch * 0.58 + cliffSkirtMoss, 0, 0.65));
 
-      // Stone-tinted canal promenade edge
       if (Math.abs(x) <= 115 && ((z >= 41.2 && z <= 44.1) || (z >= 61.9 && z <= 64.8))) {
         tmpColor.lerp(cBankStone, 0.85);
       }
@@ -738,9 +793,11 @@ function buildGroundStrip(name, xMin, xMax, zMin, zMax, segX, segZ) {
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   geo.setIndex(indices);
   geo.computeVertexNormals();
+  ensureUV1(geo);
 
   const mat = new THREE.MeshStandardMaterial({
     vertexColors: true,
@@ -756,9 +813,9 @@ function buildGroundStrip(name, xMin, xMax, zMin, zMax, segX, segZ) {
 }
 
 /**
- * Builds a terrain-conforming cobblestone road ribbon slightly offset above ground.
+ * Builds a terrain-conforming cobblestone road ribbon BufferGeometry (merged by caller into 1 draw call).
  */
-function buildRoadRibbon(name, xMin, xMax, zMin, zMax, segX, segZ, texture, repeatX, repeatY) {
+function buildRoadRibbonGeometry(xMin, xMax, zMin, zMax, segX, segZ, repeatX, repeatY) {
   const cols = segX + 1;
   const rows = segZ + 1;
   const positions = new Float32Array(cols * rows * 3);
@@ -796,37 +853,16 @@ function buildRoadRibbon(name, xMin, xMax, zMin, zMax, segX, segZ, texture, repe
   geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
   geo.setIndex(indices);
   geo.computeVertexNormals();
-
-  const mat = new THREE.MeshStandardMaterial({
-    map: texture,
-    roughness: 0.88,
-    metalness: 0.02,
-    polygonOffset: true,
-    polygonOffsetFactor: -1,
-    polygonOffsetUnits: -1,
-  });
-
-  const mesh = new THREE.Mesh(geo, mat);
-  mesh.name = name;
-  mesh.receiveShadow = true;
-  return mesh;
+  return geo;
 }
 
 function buildRoadsAndPlaza() {
   const group = new THREE.Group();
   group.name = 'RoadsAndPlaza';
 
-  const baseCobble = makeCobbleTexture(256);
-
-  const cloneCobble = () => {
-    const tex = baseCobble.clone();
-    tex.needsUpdate = true;
-    return tex;
-  };
-
   // Central Plaza (radius 18m at (0, 3.6, -24))
   const plazaTex = makePlazaRadialTexture(512);
-  const plazaMat = new THREE.MeshStandardMaterial({
+  const plazaMat = createPBRMaterial('cobblestone_01', {
     map: plazaTex,
     roughness: 0.86,
     metalness: 0.02,
@@ -834,48 +870,54 @@ function buildRoadsAndPlaza() {
     polygonOffsetFactor: -2,
     polygonOffsetUnits: -2,
   });
-  const plazaDisc = new THREE.Mesh(new THREE.CircleGeometry(18.0, 64), plazaMat);
+  const plazaGeo = new THREE.CircleGeometry(18.0, 64);
+  ensureUV1(plazaGeo);
+  const plazaDisc = new THREE.Mesh(plazaGeo, plazaMat);
   plazaDisc.rotation.x = -Math.PI / 2;
   plazaDisc.position.set(0, 3.65, -24);
   plazaDisc.receiveShadow = true;
   plazaDisc.name = 'CentralPlaza';
   group.add(plazaDisc);
 
-  // Main cobblestone avenue north (-8 to 44) and south (62 to 95)
-  const mainNorthTex = cloneCobble();
-  mainNorthTex.repeat.set(1, 1);
-  group.add(buildRoadRibbon('MainAvenueNorth', -4.5, 4.5, -8.0, 44.0, 4, 48, mainNorthTex, 2.5, 13.0));
+  // Merge all 9 cobblestone road ribbons into 1 single draw call
+  const cobbleTex = makeCobbleTexture(256);
+  const roadMat = createPBRMaterial('cobblestone_01', {
+    map: cobbleTex,
+    roughness: 0.88,
+    metalness: 0.02,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+  });
+  roadMat.name = 'CobblestoneRoads';
 
-  const mainSouthTex = cloneCobble();
-  group.add(buildRoadRibbon('MainAvenueSouth', -4.5, 4.5, 62.0, 95.0, 4, 24, mainSouthTex, 2.5, 8.2));
+  const batcher = new GeometryBatcher();
+  const ribbons = [
+    [-4.5, 4.5, -8.0, 44.0, 4, 48, 2.5, 13.0],        // MainAvenueNorth
+    [-4.5, 4.5, 62.0, 95.0, 4, 24, 2.5, 8.2],         // MainAvenueSouth
+    [-96.0, 96.0, 10.0, 16.0, 64, 3, 48.0, 1.6],      // CrossStreet
+    [-60.75, -55.25, -14.0, 44.0, 2, 36, 1.6, 14.5],  // WestConnectorNorth
+    [-60.75, -55.25, 62.0, 90.0, 2, 16, 1.6, 7.0],    // WestConnectorSouth
+    [59.25, 64.75, -14.0, 44.0, 2, 36, 1.6, 14.5],    // EastConnectorNorth
+    [59.25, 64.75, 62.0, 90.0, 2, 16, 1.6, 7.0],      // EastConnectorSouth
+    [-115, 115, 41.4, 44.0, 40, 2, 56.0, 0.8],        // CanalPromenadeNorth
+    [-115, 115, 62.0, 64.6, 40, 2, 56.0, 0.8],        // CanalPromenadeSouth
+  ];
 
-  // Secondary side street 1: east-west cross street at Z = 13.0
-  const crossTex = cloneCobble();
-  group.add(buildRoadRibbon('CrossStreet', -96.0, 96.0, 10.0, 16.0, 64, 3, crossTex, 48.0, 1.6));
+  for (const [xMin, xMax, zMin, zMax, segX, segZ, repX, repY] of ribbons) {
+    const rGeo = buildRoadRibbonGeometry(xMin, xMax, zMin, zMax, segX, segZ, repX, repY);
+    batcher.add(rGeo, roadMat, { castShadow: false, receiveShadow: true, name: 'CobblestoneRoads' });
+    rGeo.dispose();
+  }
 
-  // Secondary side street 2: west/east bridge connector streets
-  const westConnTex = cloneCobble();
-  group.add(buildRoadRibbon('WestConnectorNorth', -60.75, -55.25, -14.0, 44.0, 2, 36, westConnTex, 1.6, 14.5));
-  const westConnSouthTex = cloneCobble();
-  group.add(buildRoadRibbon('WestConnectorSouth', -60.75, -55.25, 62.0, 90.0, 2, 16, westConnSouthTex, 1.6, 7.0));
-
-  const eastConnTex = cloneCobble();
-  group.add(buildRoadRibbon('EastConnectorNorth', 59.25, 64.75, -14.0, 44.0, 2, 36, eastConnTex, 1.6, 14.5));
-  const eastConnSouthTex = cloneCobble();
-  group.add(buildRoadRibbon('EastConnectorSouth', 59.25, 64.75, 62.0, 90.0, 2, 16, eastConnSouthTex, 1.6, 7.0));
-
-  // Canal-bank stone promenade strips
-  const promNorthTex = cloneCobble();
-  group.add(buildRoadRibbon('CanalPromenadeNorth', -115, 115, 41.4, 44.0, 40, 2, promNorthTex, 56.0, 0.8));
-  const promSouthTex = cloneCobble();
-  group.add(buildRoadRibbon('CanalPromenadeSouth', -115, 115, 62.0, 64.6, 40, 2, promSouthTex, 56.0, 0.8));
-
+  group.add(batcher.buildGroup('MergedRoads'));
   return group;
 }
 
 /**
- * Builds vertical stone embankment walls, coping cap stones, timber mooring steps/docks,
- * canal bed floor, and the animated teal-green water plane at Y = 0.0m.
+ * Builds vertical stone embankment walls, coping cap stones, canal bed floor,
+ * and the calibrated animated teal-green water surface at Y = 0.0m.
+ * (Stone dock steps, bridges, and boats live in src/bridge.js.)
  */
 function buildCanal() {
   const canalGroup = new THREE.Group();
@@ -885,43 +927,36 @@ function buildCanal() {
   const wallHeight = 3.4; // Y: -1.4m bed to +2.0m bank top
   const wallTex = makeStoneWallTexture(512, 256);
 
-  const wallMat = new THREE.MeshStandardMaterial({
+  const wallMat = createPBRMaterial('cobblestone_01', {
     map: wallTex,
     roughness: 0.9,
     metalness: 0.03,
   });
+  wallMat.name = 'CanalWalls';
 
-  // North embankment wall facing +Z (at Z = 44)
-  const northWall = new THREE.Mesh(new THREE.BoxGeometry(length, wallHeight, 0.8), wallMat);
-  northWall.position.set(0, 0.3, 43.6);
-  northWall.receiveShadow = true;
-  northWall.castShadow = true;
-  canalGroup.add(northWall);
-
-  // South embankment wall facing -Z (at Z = 62)
-  const southWall = new THREE.Mesh(new THREE.BoxGeometry(length, wallHeight, 0.8), wallMat);
-  southWall.position.set(0, 0.3, 62.4);
-  southWall.receiveShadow = true;
-  southWall.castShadow = true;
-  canalGroup.add(southWall);
-
-  // Continuous coping cap blocks along top lip (Y: 2.0m to 2.16m)
-  const copingMat = new THREE.MeshStandardMaterial({
+  const copingMat = createPBRMaterial('cobblestone_01', {
     color: '#9A968F',
     roughness: 0.85,
     metalness: 0.02,
   });
-  for (const cz of [43.82, 62.18]) {
-    const coping = new THREE.Mesh(new THREE.BoxGeometry(length, 0.16, 0.72), copingMat);
-    coping.position.set(0, 2.08, cz);
-    coping.receiveShadow = true;
-    coping.castShadow = true;
-    canalGroup.add(coping);
-  }
+  copingMat.name = 'CanalCoping';
 
-  // Canal bed floor at Y = -1.4m
+  const batcher = new GeometryBatcher();
+  const wallGeo = new THREE.BoxGeometry(length, wallHeight, 0.8);
+  batcher.add(wallGeo, wallMat, { x: 0, y: 0.3, z: 43.6, name: 'CanalWalls' });
+  batcher.add(wallGeo, wallMat, { x: 0, y: 0.3, z: 62.4, name: 'CanalWalls' });
+  wallGeo.dispose();
+
+  const copingGeo = new THREE.BoxGeometry(length, 0.16, 0.72);
+  batcher.add(copingGeo, copingMat, { x: 0, y: 2.08, z: 43.82, name: 'CanalCoping' });
+  batcher.add(copingGeo, copingMat, { x: 0, y: 2.08, z: 62.18, name: 'CanalCoping' });
+  copingGeo.dispose();
+
+  canalGroup.add(batcher.buildGroup('CanalEmbankments'));
+
+  // Deep canal bed floor at Y = -1.4m (#264744)
   const bedMat = new THREE.MeshStandardMaterial({
-    color: '#1A2E2F',
+    color: '#264744',
     roughness: 0.96,
     metalness: 0.0,
   });
@@ -930,66 +965,20 @@ function buildCanal() {
   bed.position.set(0, STAGE_ANCHORS.canal.bedY, 53);
   canalGroup.add(bed);
 
-  // Canal bank wooden/stone step landings & mooring docks at boatMoorings (+ extra north landing)
-  const woodDockMat = new THREE.MeshStandardMaterial({ color: '#6E513A', roughness: 0.88 });
-  const pilingMat = new THREE.MeshStandardMaterial({ color: '#3E2B1E', roughness: 0.92 });
-  const landingSpecs = [
-    ...STAGE_ANCHORS.boatMoorings.map((m) => ({ x: m.stepX, bank: m.bank })),
-    { x: -12.0, bank: 'north' },
-  ];
-
-  landingSpecs.forEach(({ x, bank }) => {
-    const dir = bank === 'north' ? 1 : -1;
-    const edgeZ = bank === 'north' ? 44.0 : 62.0;
-
-    // Low wooden mooring dock platform at Y = 0.36m
-    const dock = new THREE.Mesh(new THREE.BoxGeometry(5.6, 0.18, 2.0), woodDockMat);
-    dock.position.set(x, 0.36, edgeZ + dir * 1.15);
-    dock.castShadow = true;
-    dock.receiveShadow = true;
-    canalGroup.add(dock);
-
-    // Corner pilings dropping into canal bed
-    for (const px of [-2.4, 2.4]) {
-      for (const pz of [0.35, 1.95]) {
-        const post = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, 2.4, 8), pilingMat);
-        post.position.set(x + px, 0.12, edgeZ + dir * pz);
-        post.castShadow = true;
-        canalGroup.add(post);
-      }
-    }
-
-    // Timber stair flight descending from embankment coping (Y=2.0) to dock (Y=0.45)
-    const steps = 6;
-    for (let s = 0; s < steps; s++) {
-      const st = s / (steps - 1);
-      const tread = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.14, 0.44), woodDockMat);
-      tread.position.set(
-        x - 1.35,
-        lerp(1.9, 0.48, st),
-        edgeZ + dir * lerp(0.18, 1.35, st)
-      );
-      tread.castShadow = true;
-      tread.receiveShadow = true;
-      canalGroup.add(tread);
-    }
-  });
-
-  // Animated water surface plane at Y = 0.0m (#2A4D4E deep teal-green)
+  // Calibrated animated canal water plane at Y = 0.0m (#3A6661, roughness 0.12, metalness 0.15)
   const rippleMapA = makeWaterNormalTexture(256, 0.0);
   const rippleMapB = makeWaterNormalTexture(256, 2.4);
 
   const waterMat = new THREE.MeshStandardMaterial({
-    color: '#2A4D4E',
-    roughness: 0.2,
-    metalness: 0.16,
+    color: '#3A6661',
+    roughness: 0.12,
+    metalness: 0.15,
     normalMap: rippleMapA,
-    normalScale: new THREE.Vector2(0.28, 0.28),
+    normalScale: new THREE.Vector2(0.26, 0.26),
     envMapIntensity: 1.0,
   });
 
-  // Layer a subtle secondary specular sheen mesh offset +0.008m with counter-scrolling normal map
-  const waterGeo = new THREE.PlaneGeometry(length, 18.0, 120, 16);
+  const waterGeo = new THREE.PlaneGeometry(length, 18.0, 96, 12);
   const waterMesh = new THREE.Mesh(waterGeo, waterMat);
   waterMesh.rotation.x = -Math.PI / 2;
   waterMesh.position.set(0, 0.0, 53.0);
@@ -998,13 +987,13 @@ function buildCanal() {
   canalGroup.add(waterMesh);
 
   const sheenMat = new THREE.MeshStandardMaterial({
-    color: '#3F6E70',
-    roughness: 0.14,
-    metalness: 0.28,
+    color: '#264744',
+    roughness: 0.12,
+    metalness: 0.22,
     normalMap: rippleMapB,
-    normalScale: new THREE.Vector2(0.22, 0.22),
+    normalScale: new THREE.Vector2(0.2, 0.2),
     transparent: true,
-    opacity: 0.24,
+    opacity: 0.28,
     depthWrite: false,
   });
   const sheenMesh = new THREE.Mesh(waterGeo, sheenMat);
@@ -1025,7 +1014,7 @@ function buildCanal() {
 // ---------------------------------------------------------------------------
 
 /**
- * Builds and attaches all Stage 1 terrain, cliff, mountain backdrop, road, plaza,
+ * Builds and attaches all terrain, cliff, distant mountain range, roads, plaza,
  * and canal elements to the provided Three.js scene.
  *
  * @param {THREE.Scene} scene
@@ -1040,9 +1029,8 @@ export function createTerrain(scene) {
   terrainGroup.add(buildSandstoneCliff(grainBump));
   terrainGroup.add(buildDistantMountainRidge());
 
-  // Terraced village ground split cleanly around the canal channel
-  terrainGroup.add(buildGroundStrip('VillageGroundNorth', -130, 130, -53, 44, 180, 96));
-  terrainGroup.add(buildGroundStrip('VillageGroundSouth', -130, 130, 62, 96, 180, 36));
+  terrainGroup.add(buildGroundStrip('VillageGroundNorth', -142, 142, -53, 44, 160, 88));
+  terrainGroup.add(buildGroundStrip('VillageGroundSouth', -142, 142, 62, 96, 160, 32));
 
   terrainGroup.add(buildRoadsAndPlaza());
 

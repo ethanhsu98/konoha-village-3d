@@ -1,6 +1,14 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { loadGLBOptional, loadTextureOptional } from './assets.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import {
+  PBR_SLOTS,
+  createPBRMaterial,
+  getRegisteredPBRMaterials,
+  hydratePBRMaterial,
+  loadGLBOptional,
+  loadTextureOptional,
+} from './assets.js';
 import {
   STAGE_ANCHORS,
   createTerrain,
@@ -8,6 +16,9 @@ import {
   isRoadOrPlaza,
 } from './terrain.js';
 import { createPlaceholders, replaceHokageRock } from './placeholders.js';
+import { createHokageTower } from './hokageTower.js';
+import { createBridgesAndWaterfront } from './bridge.js';
+import { createCliffStructures } from './cliffStructures.js';
 
 // ---------------------------------------------------------------------------
 // Configuration constants
@@ -15,24 +26,31 @@ import { createPlaceholders, replaceHokageRock } from './placeholders.js';
 
 const BASE_MIN_POLAR = 0.15;
 const BASE_MAX_POLAR = 1.48;
+const BASE_FOV = 42;
 const PRESET_LERP_MS = 900; // 0.9s smooth camera transitions
 
+// Recentered Hero Aerial anchors the arched vermilion bridge in lower-center foreground,
+// leading straight up the main avenue to Hokage Tower and centered SLOT 3.
 const CAMERA_PRESETS = {
   heroAerial: {
-    position: new THREE.Vector3(0, 34, 88),
-    target: new THREE.Vector3(0, 24, -30),
+    position: new THREE.Vector3(0, 34, 118),
+    target: new THREE.Vector3(0, 18, -22),
+    portraitPullback: 0.64,
   },
   bridgeStreet: {
     position: new THREE.Vector3(0, 5.8, 56),
     target: new THREE.Vector3(0, 14, -28),
+    portraitPullback: 0.0,
   },
   canalBoat: {
     position: new THREE.Vector3(-24, 2.2, 53),
     target: new THREE.Vector3(18, 5.5, 53),
+    portraitPullback: 0.0,
   },
   cliffCloseup: {
     position: new THREE.Vector3(0, 42, 36),
     target: new THREE.Vector3(0, 44, -56),
+    portraitPullback: 0.85,
   },
 };
 
@@ -43,7 +61,7 @@ const QUALITY_PRESETS = {
 };
 
 // ---------------------------------------------------------------------------
-// Scene, renderer, sky gradient & lighting
+// Scene, renderer, calibrated atmosphere & lighting
 // ---------------------------------------------------------------------------
 
 const canvas = document.getElementById('scene-canvas');
@@ -61,27 +79,27 @@ renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.setSize(window.innerWidth, window.innerHeight, false);
 
 const scene = new THREE.Scene();
-scene.background = new THREE.Color('#C6D1D8');
-scene.fog = new THREE.FogExp2(0xC6D1D8, 0.0026);
+scene.background = new THREE.Color('#C9D0CC');
+scene.fog = new THREE.FogExp2(0xC9D0CC, 0.0018);
 
-// Pale sky gradient dome seamlessly meeting FogExp2 color at horizon
+// Pale sky gradient dome seamlessly meeting FogExp2 (#C9D0CC) at the horizon
 function createSkyDome() {
-  const skyGeo = new THREE.SphereGeometry(520, 32, 20);
+  const skyGeo = new THREE.SphereGeometry(560, 32, 20);
   const posAttr = skyGeo.attributes.position;
   const colors = new Float32Array(posAttr.count * 3);
 
-  const cHorizon = new THREE.Color('#C6D1D8');
-  const cMid = new THREE.Color('#DAE1E5');
-  const cZenith = new THREE.Color('#9AB5CB');
+  const cHorizon = new THREE.Color('#C9D0CC');
+  const cMid = new THREE.Color('#DDE3E0');
+  const cZenith = new THREE.Color('#9DB7CC');
   const tmp = new THREE.Color();
 
   for (let i = 0; i < posAttr.count; i++) {
     const y = posAttr.getY(i);
-    const t = THREE.MathUtils.clamp(y / 380, 0, 1);
-    if (t < 0.25) {
-      tmp.copy(cHorizon).lerp(cMid, t / 0.25);
+    const t = THREE.MathUtils.clamp(y / 390, 0, 1);
+    if (t < 0.24) {
+      tmp.copy(cHorizon).lerp(cMid, t / 0.24);
     } else {
-      tmp.copy(cMid).lerp(cZenith, Math.pow((t - 0.25) / 0.75, 0.85));
+      tmp.copy(cMid).lerp(cZenith, Math.pow((t - 0.24) / 0.76, 0.85));
     }
     colors[i * 3] = tmp.r;
     colors[i * 3 + 1] = tmp.g;
@@ -103,43 +121,66 @@ function createSkyDome() {
 
 scene.add(createSkyDome());
 
-// Lighting: warm late-afternoon key from upper-left (-75, 95, 65) + cool-sky fill
-const sunLight = new THREE.DirectionalLight(0xFFF0D4, 2.65);
-sunLight.position.set(-75, 95, 65);
-sunLight.target.position.set(0, 10, 0);
+// Calibrated Stage 2A lighting: warm late-afternoon sun from upper-left + cool-sky hemisphere fill
+const sunLight = new THREE.DirectionalLight(0xFFE3B8, 2.6);
+sunLight.position.set(-82, 92, 62);
+sunLight.target.position.set(0, 12, -8);
 sunLight.castShadow = true;
 sunLight.shadow.camera.near = 20;
-sunLight.shadow.camera.far = 310;
-sunLight.shadow.camera.left = -135;
-sunLight.shadow.camera.right = 135;
-sunLight.shadow.camera.top = 115;
-sunLight.shadow.camera.bottom = -95;
+sunLight.shadow.camera.far = 330;
+sunLight.shadow.camera.left = -145;
+sunLight.shadow.camera.right = 145;
+sunLight.shadow.camera.top = 120;
+sunLight.shadow.camera.bottom = -100;
 sunLight.shadow.bias = -0.0004;
 sunLight.shadow.normalBias = 0.035;
 sunLight.shadow.radius = 2.2;
 scene.add(sunLight);
 scene.add(sunLight.target);
 
-const hemiLight = new THREE.HemisphereLight(0xB8CFE5, 0x8C7B65, 0.88);
+const hemiLight = new THREE.HemisphereLight(0xB9CFE0, 0x8C775F, 0.8);
 scene.add(hemiLight);
 
-// Subtle bounce fill so shadowed cliff crevices and east-facing walls stay readable
-const fillLight = new THREE.DirectionalLight(0xC8D8E6, 0.32);
-fillLight.position.set(60, 40, 80);
+// Subtle bounce fill so deep rock crevices & east-facing eaves remain readable
+const fillLight = new THREE.DirectionalLight(0xC8D8E6, 0.26);
+fillLight.position.set(65, 42, 80);
 fillLight.castShadow = false;
 scene.add(fillLight);
 
 // ---------------------------------------------------------------------------
-// Camera & OrbitControls (polar-angle-safe for upward preset sightlines)
+// Camera, responsive portrait framing & OrbitControls
 // ---------------------------------------------------------------------------
 
+function computeResponsiveFov(aspect) {
+  if (aspect >= 0.75) return BASE_FOV;
+  // Gently widen vertical FOV on narrow portrait viewports so SLOT 1–SLOT 5 stay unclipped
+  return THREE.MathUtils.clamp(BASE_FOV + (0.75 - aspect) * 76, BASE_FOV, 64);
+}
+
+function getEffectivePresetPose(presetKey, aspect) {
+  const preset = CAMERA_PRESETS[presetKey];
+  const pos = preset.position.clone();
+  const target = preset.target.clone();
+
+  if (aspect < 0.75 && preset.portraitPullback > 0) {
+    const pullFactor = 1.0 + (0.75 - aspect) * preset.portraitPullback;
+    const offset = pos.clone().sub(target).multiplyScalar(pullFactor);
+    pos.copy(target).add(offset);
+  }
+  return { position: pos, target };
+}
+
+const initialAspect = window.innerWidth / window.innerHeight;
 const camera = new THREE.PerspectiveCamera(
-  42,
-  window.innerWidth / window.innerHeight,
+  computeResponsiveFov(initialAspect),
+  initialAspect,
   0.5,
-  950
+  1050
 );
-camera.position.copy(CAMERA_PRESETS.heroAerial.position);
+
+let currentPresetKey = 'heroAerial';
+const initialPose = getEffectivePresetPose(currentPresetKey, initialAspect);
+camera.position.copy(initialPose.position);
 
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
@@ -147,26 +188,24 @@ controls.dampingFactor = 0.06;
 controls.minPolarAngle = BASE_MIN_POLAR;
 controls.maxPolarAngle = BASE_MAX_POLAR;
 controls.minDistance = 18;
-controls.maxDistance = 240;
+controls.maxDistance = 260;
 controls.touches = {
   ONE: THREE.TOUCH.ROTATE,
   TWO: THREE.TOUCH.DOLLY_PAN,
 };
-controls.target.copy(CAMERA_PRESETS.heroAerial.target);
+controls.target.copy(initialPose.target);
 
 function computePolarAngle(position, target) {
   const dist = Math.max(0.0001, position.distanceTo(target));
   return Math.acos(THREE.MathUtils.clamp((position.y - target.y) / dist, -1, 1));
 }
 
-// Match initial polar envelope strictly to Hero Aerial without snapping
 controls.maxPolarAngle = Math.max(
   BASE_MAX_POLAR,
   computePolarAngle(camera.position, controls.target) + 0.002
 );
 camera.lookAt(controls.target);
 
-// Smooth preset transition state
 let activeTransition = null;
 
 function easeInOutCubic(t) {
@@ -174,15 +213,17 @@ function easeInOutCubic(t) {
 }
 
 function goToPreset(presetKey, immediate = false) {
-  const preset = CAMERA_PRESETS[presetKey];
-  if (!preset) return;
+  if (!CAMERA_PRESETS[presetKey]) return;
+  currentPresetKey = presetKey;
 
-  const targetPhi = computePolarAngle(preset.position, preset.target);
+  const aspect = window.innerWidth / window.innerHeight;
+  const pose = getEffectivePresetPose(presetKey, aspect);
+  const targetPhi = computePolarAngle(pose.position, pose.target);
 
   if (immediate) {
     activeTransition = null;
-    camera.position.copy(preset.position);
-    controls.target.copy(preset.target);
+    camera.position.copy(pose.position);
+    controls.target.copy(pose.target);
     controls.maxPolarAngle = Math.max(BASE_MAX_POLAR, targetPhi + 0.002);
     camera.lookAt(controls.target);
     return;
@@ -193,26 +234,28 @@ function goToPreset(presetKey, immediate = false) {
     duration: PRESET_LERP_MS,
     startPos: camera.position.clone(),
     startTarget: controls.target.clone(),
-    endPos: preset.position.clone(),
-    endTarget: preset.target.clone(),
+    endPos: pose.position,
+    endTarget: pose.target,
     endPhi: targetPhi,
   };
 }
 
-// User interaction immediately cancels any active camera lerp
 controls.addEventListener('start', () => {
   activeTransition = null;
 });
 
 // ---------------------------------------------------------------------------
-// Build Stage 1 world modules
+// Build Stage 2A modular world assemblies
 // ---------------------------------------------------------------------------
 
 const { updateTerrain } = createTerrain(scene);
-const { houseFootprints, updatePlaceholders } = createPlaceholders(scene);
+const { towerGroup } = createHokageTower(scene);
+const { updateBridgeAndWaterfront, lanternCoreMaterial } = createBridgesAndWaterfront(scene);
+const { cliffStructuresGroup } = createCliffStructures(scene);
+const { houseFootprints } = createPlaceholders(scene);
 
 // ---------------------------------------------------------------------------
-// Zone Overlay (road/plaza, canal, house footprints, Hokage slot bounds)
+// Optimized Zone Overlay (merged pads & merged wireframes -> ~13 draw calls)
 // ---------------------------------------------------------------------------
 
 function makeTextSprite(text, bgColor, textColor) {
@@ -255,51 +298,51 @@ function createZoneOverlay(footprints) {
   overlay.name = 'ZoneOverlay';
   overlay.visible = false;
 
-  // 1. Road & Plaza clearance mesh sampled across terrain where isRoadOrPlaza(x, z)
-  const buildRoadMaskOverlay = (xMin, xMax, zMin, zMax, step) => {
-    const positions = [];
-    const indices = [];
-    const mat = new THREE.MeshBasicMaterial({
-      color: '#F59E0B',
-      transparent: true,
-      opacity: 0.36,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-      polygonOffset: true,
-      polygonOffsetFactor: -4,
-      polygonOffsetUnits: -4,
-    });
+  // 1. Road & Plaza clearance merged into 1 single BufferGeometry mesh
+  const roadPositions = [];
+  const roadIndices = [];
+  let roadVBase = 0;
 
-    let vBase = 0;
+  const sampleRoadRegion = (xMin, xMax, zMin, zMax, step) => {
     for (let z = zMin; z < zMax; z += step) {
       for (let x = xMin; x < xMax; x += step) {
-        const cx = x + step * 0.5;
-        const cz = z + step * 0.5;
-        if (!isRoadOrPlaza(cx, cz)) continue;
-
+        if (!isRoadOrPlaza(x + step * 0.5, z + step * 0.5)) continue;
         const x0 = x;
         const x1 = x + step;
         const z0 = z;
         const z1 = z + step;
-        positions.push(
+        roadPositions.push(
           x0, getTerrainHeight(x0, z0) + 0.16, z0,
           x1, getTerrainHeight(x1, z0) + 0.16, z0,
           x1, getTerrainHeight(x1, z1) + 0.16, z1,
           x0, getTerrainHeight(x0, z1) + 0.16, z1
         );
-        indices.push(vBase, vBase + 3, vBase + 1, vBase + 1, vBase + 3, vBase + 2);
-        vBase += 4;
+        roadIndices.push(roadVBase, roadVBase + 3, roadVBase + 1, roadVBase + 1, roadVBase + 3, roadVBase + 2);
+        roadVBase += 4;
       }
     }
-
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-    geo.setIndex(indices);
-    return new THREE.Mesh(geo, mat);
   };
+  sampleRoadRegion(-116, 116, -44, 44, 2.0);
+  sampleRoadRegion(-116, 116, 62, 96, 2.0);
 
-  overlay.add(buildRoadMaskOverlay(-116, 116, -44, 44, 2.0));
-  overlay.add(buildRoadMaskOverlay(-116, 116, 62, 96, 2.0));
+  const roadGeo = new THREE.BufferGeometry();
+  roadGeo.setAttribute('position', new THREE.Float32BufferAttribute(roadPositions, 3));
+  roadGeo.setIndex(roadIndices);
+  overlay.add(
+    new THREE.Mesh(
+      roadGeo,
+      new THREE.MeshBasicMaterial({
+        color: '#F59E0B',
+        transparent: true,
+        opacity: 0.36,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        polygonOffset: true,
+        polygonOffsetFactor: -4,
+        polygonOffsetUnits: -4,
+      })
+    )
+  );
 
   // Crisp plaza circumference ring
   const plazaRingPts = [];
@@ -320,7 +363,7 @@ function createZoneOverlay(footprints) {
     )
   );
 
-  // 2. Canal clearance plane (X: [-130, 130], Z: [44, 62])
+  // 2. Canal clearance plane + merged canal border lines
   const canalOverlay = new THREE.Mesh(
     new THREE.PlaneGeometry(260, 18),
     new THREE.MeshBasicMaterial({
@@ -335,58 +378,83 @@ function createZoneOverlay(footprints) {
   canalOverlay.position.set(0, 0.22, 53);
   overlay.add(canalOverlay);
 
-  const canalBorderMat = new THREE.LineBasicMaterial({ color: '#7DD3FC' });
-  for (const bz of [44, 62]) {
-    const pts = [new THREE.Vector3(-130, 2.25, bz), new THREE.Vector3(130, 2.25, bz)];
-    overlay.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), canalBorderMat));
-  }
+  const canalBorderGeo = new THREE.BufferGeometry().setFromPoints([
+    new THREE.Vector3(-130, 2.25, 44),
+    new THREE.Vector3(130, 2.25, 44),
+    new THREE.Vector3(-130, 2.25, 62),
+    new THREE.Vector3(130, 2.25, 62),
+  ]);
+  overlay.add(new THREE.LineSegments(canalBorderGeo, new THREE.LineBasicMaterial({ color: '#7DD3FC' })));
 
-  // 3. Buildable house footprints (36 emerald pads + 3D wireframe bounds)
-  const padMat = new THREE.MeshBasicMaterial({
-    color: '#22C55E',
-    transparent: true,
-    opacity: 0.32,
-    depthWrite: false,
-  });
-  const wireMat = new THREE.LineBasicMaterial({ color: '#4ADE80' });
+  // 3. All 36 buildable house footprints merged into 1 pad Mesh + 1 wireframe LineSegments
+  const padGeos = [];
+  const houseWireGeos = [];
 
   for (const fp of footprints) {
-    const pad = new THREE.Mesh(new THREE.PlaneGeometry(fp.width, fp.depth), padMat);
-    pad.rotation.x = -Math.PI / 2;
-    pad.position.set(fp.x, fp.y + 0.22, fp.z);
-    overlay.add(pad);
+    const pGeo = new THREE.PlaneGeometry(fp.width, fp.depth);
+    pGeo.rotateX(-Math.PI / 2);
+    pGeo.translate(fp.x, fp.y + 0.22, fp.z);
+    padGeos.push(pGeo);
 
     const boxGeo = new THREE.BoxGeometry(fp.width, fp.height, fp.depth);
-    const edges = new THREE.LineSegments(new THREE.EdgesGeometry(boxGeo), wireMat);
-    edges.position.set(fp.x, fp.y + fp.height * 0.5, fp.z);
-    overlay.add(edges);
+    const eGeo = new THREE.EdgesGeometry(boxGeo);
+    eGeo.translate(fp.x, fp.y + fp.height * 0.5, fp.z);
+    boxGeo.dispose();
+    houseWireGeos.push(eGeo);
   }
 
-  // 4. Hokage Rock recess strip bounds + individual slot wireframes & labels
+  const mergedPads = mergeGeometries(padGeos, false);
+  for (const g of padGeos) g.dispose();
+  if (mergedPads) {
+    overlay.add(
+      new THREE.Mesh(
+        mergedPads,
+        new THREE.MeshBasicMaterial({
+          color: '#22C55E',
+          transparent: true,
+          opacity: 0.32,
+          depthWrite: false,
+        })
+      )
+    );
+  }
+
+  const mergedHouseWires = mergeGeometries(houseWireGeos, false);
+  for (const g of houseWireGeos) g.dispose();
+  if (mergedHouseWires) {
+    overlay.add(new THREE.LineSegments(mergedHouseWires, new THREE.LineBasicMaterial({ color: '#4ADE80' })));
+  }
+
+  // 4. Hokage Rock recess strip bounds + merged 5-slot wireframes + SLOT 1–SLOT 5 labels
   const rb = STAGE_ANCHORS.recessBounds;
   const stripW = rb.xMax - rb.xMin;
   const stripH = rb.yMax - rb.yMin;
+  const stripBox = new THREE.BoxGeometry(stripW, stripH, 4.4);
   const stripEdges = new THREE.LineSegments(
-    new THREE.EdgesGeometry(new THREE.BoxGeometry(stripW, stripH, 4.4)),
+    new THREE.EdgesGeometry(stripBox),
     new THREE.LineBasicMaterial({ color: '#FDE047' })
   );
+  stripBox.dispose();
   stripEdges.position.set((rb.xMin + rb.xMax) * 0.5, (rb.yMin + rb.yMax) * 0.5, rb.z);
   overlay.add(stripEdges);
 
-  const slotWireMat = new THREE.LineBasicMaterial({ color: '#FB7185' });
+  const slotWireGeos = [];
   for (const slot of STAGE_ANCHORS.hokageSlots) {
-    const sEdges = new THREE.LineSegments(
-      new THREE.EdgesGeometry(
-        new THREE.BoxGeometry(slot.size.width + 0.4, slot.size.height + 0.4, slot.size.depth + 0.4)
-      ),
-      slotWireMat
-    );
-    sEdges.position.set(slot.position.x, slot.position.y, slot.position.z);
-    overlay.add(sEdges);
+    const sBox = new THREE.BoxGeometry(slot.size.width + 0.4, slot.size.height + 0.4, slot.size.depth + 0.4);
+    const sEdge = new THREE.EdgesGeometry(sBox);
+    sEdge.translate(slot.position.x, slot.position.y, slot.position.z);
+    sBox.dispose();
+    slotWireGeos.push(sEdge);
 
     const label = makeTextSprite(slot.label, 'rgba(20, 23, 27, 0.88)', '#FB7185');
     label.position.set(slot.position.x, slot.position.y + slot.size.height * 0.5 + 3.0, slot.position.z + 2.8);
     overlay.add(label);
+  }
+
+  const mergedSlotWires = mergeGeometries(slotWireGeos, false);
+  for (const g of slotWireGeos) g.dispose();
+  if (mergedSlotWires) {
+    overlay.add(new THREE.LineSegments(mergedSlotWires, new THREE.LineBasicMaterial({ color: '#FB7185' })));
   }
 
   return overlay;
@@ -412,7 +480,6 @@ let currentShadowSize = 0;
 
 function applyQuality(level) {
   const cfg = QUALITY_PRESETS[level] ?? QUALITY_PRESETS.medium;
-  // Cap DPR to preset level (never below 1.0)
   const dpr = Math.min(window.devicePixelRatio || 1, cfg.dpr);
   renderer.setPixelRatio(Math.max(1.0, cfg.dpr <= 1.0 ? 1.0 : dpr));
   renderer.setSize(window.innerWidth, window.innerHeight, false);
@@ -431,7 +498,6 @@ function applyQuality(level) {
   }
 }
 
-// Default to Medium on mobile (< 768px), High on desktop
 applyQuality(window.innerWidth < 768 ? 'medium' : 'high');
 
 function setActivePresetButton(key) {
@@ -466,7 +532,9 @@ zoneToggle.addEventListener('change', () => {
 });
 
 window.addEventListener('resize', () => {
-  camera.aspect = window.innerWidth / window.innerHeight;
+  const aspect = window.innerWidth / window.innerHeight;
+  camera.aspect = aspect;
+  camera.fov = computeResponsiveFov(aspect);
   camera.updateProjectionMatrix();
   renderer.setSize(window.innerWidth, window.innerHeight, false);
 });
@@ -502,7 +570,6 @@ function animate(now) {
     }
   } else {
     controls.update();
-    // Once user orbits upward toward <= 1.48 rad, smoothly tighten maxPolarAngle back to 1.48
     if (controls.maxPolarAngle > BASE_MAX_POLAR) {
       const currentPhi = controls.getPolarAngle();
       if (currentPhi <= BASE_MAX_POLAR) {
@@ -514,16 +581,17 @@ function animate(now) {
   }
 
   updateTerrain(elapsed);
-  updatePlaceholders(elapsed);
+  updateBridgeAndWaterfront(elapsed);
 
   renderer.render(scene, camera);
 
-  // Measure draw calls immediately after render and update HUD every 400ms
   frameCount += 1;
   const dtMs = now - lastTelemetryTime;
   if (dtMs >= 400) {
     const fps = Math.round((frameCount * 1000) / dtMs);
-    fpsEl.textContent = `${fps} FPS`;
+    if (!fpsEl.parentElement.classList.contains('is-error')) {
+      fpsEl.textContent = `${fps} FPS`;
+    }
     drawCallsEl.textContent = `${renderer.info.render.calls} draws`;
     frameCount = 0;
     lastTelemetryTime = now;
@@ -532,15 +600,22 @@ function animate(now) {
 
 requestAnimationFrame(animate);
 
-// Expose clean hook object for Stage 2+ GLB swaps and console verification
+// Expose clean hook object for Stage 2B+ Hokage swaps, Stage 4 PBR hydration & verification
 window.konohaStage1 = {
   scene,
   camera,
   controls,
   STAGE_ANCHORS,
+  PBR_SLOTS,
   houseFootprints,
+  towerGroup,
+  cliffStructuresGroup,
+  lanternCoreMaterial,
   goToPreset,
   replaceHokageRock,
+  createPBRMaterial,
+  hydratePBRMaterial,
+  getRegisteredPBRMaterials,
   loadTextureOptional,
   loadGLBOptional,
 };

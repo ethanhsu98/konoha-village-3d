@@ -1,11 +1,62 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 const gltfLoader = new GLTFLoader();
 
 /**
+ * Stage 4 Poly Haven 1K JPG drop-in texture slot manifest.
+ * Place optional textures under `./assets/textures/<slotName>/`:
+ *   - diff.jpg   (albedo / diffuse, sRGB)
+ *   - nor_gl.jpg (OpenGL normal map, linear)
+ *   - arm.jpg    (packed R=AO, G=Roughness, B=Metalness, linear)
+ *
+ * Stage 2A uses calibrated PBR fallback values with ZERO network fetches so no 404s occur.
+ */
+export const PBR_SLOTS = Object.freeze({
+  rock_06: {
+    basePath: './assets/textures/rock_06/',
+    files: { diff: 'diff.jpg', nor_gl: 'nor_gl.jpg', arm: 'arm.jpg' },
+    defaultRepeat: [6, 3],
+    aoMapIntensity: 0.85,
+  },
+  roof_tiles: {
+    basePath: './assets/textures/roof_tiles/',
+    files: { diff: 'diff.jpg', nor_gl: 'nor_gl.jpg', arm: 'arm.jpg' },
+    defaultRepeat: [4, 2],
+    aoMapIntensity: 0.75,
+  },
+  factory_wall: {
+    basePath: './assets/textures/factory_wall/',
+    files: { diff: 'diff.jpg', nor_gl: 'nor_gl.jpg', arm: 'arm.jpg' },
+    defaultRepeat: [3, 2],
+    aoMapIntensity: 0.7,
+  },
+  dark_planks: {
+    basePath: './assets/textures/dark_planks/',
+    files: { diff: 'diff.jpg', nor_gl: 'nor_gl.jpg', arm: 'arm.jpg' },
+    defaultRepeat: [3, 3],
+    aoMapIntensity: 0.75,
+  },
+  white_stucco: {
+    basePath: './assets/textures/white_stucco/',
+    files: { diff: 'diff.jpg', nor_gl: 'nor_gl.jpg', arm: 'arm.jpg' },
+    defaultRepeat: [3, 2],
+    aoMapIntensity: 0.65,
+  },
+  cobblestone_01: {
+    basePath: './assets/textures/cobblestone_01/',
+    files: { diff: 'diff.jpg', nor_gl: 'nor_gl.jpg', arm: 'arm.jpg' },
+    defaultRepeat: [1, 1],
+    aoMapIntensity: 0.8,
+  },
+});
+
+const pbrMaterialRegistry = [];
+
+/**
  * Optionally loads a texture from a URL without throwing or spamming console errors
- * if the external file has not been added yet (Stages 2–3).
+ * if the external file has not been added yet.
  *
  * @param {string | null | undefined} url
  * @param {Object} [options]
@@ -44,7 +95,7 @@ export async function loadTextureOptional(url, options = {}) {
 
 /**
  * Optionally loads a GLB/GLTF model without throwing or logging console errors
- * if the file does not exist yet. Designed for Stage 2+ Hokage Rock & prop swaps.
+ * if the file does not exist yet. Designed for Stage 2B+ Hokage Rock & prop swaps.
  *
  * @param {string | null | undefined} url
  * @returns {Promise<import('three/addons/loaders/GLTFLoader.js').GLTF | null>}
@@ -62,5 +113,274 @@ export async function loadGLBOptional(url) {
     return gltf;
   } catch {
     return null;
+  }
+}
+
+/**
+ * Creates a MeshStandardMaterial configured with clean fallback PBR parameters now
+ * (issuing ZERO network fetches when external textures are absent) while tagging
+ * it for Stage 4 Poly Haven 1K JPG drop-in hydration (`diff`, `nor_gl`, `arm`).
+ *
+ * @param {keyof typeof PBR_SLOTS | string} slotName
+ * @param {THREE.MeshStandardMaterialParameters & { repeat?: [number, number], aoMapIntensity?: number }} [fallbackParams]
+ * @returns {THREE.MeshStandardMaterial}
+ */
+export function createPBRMaterial(slotName, fallbackParams = {}) {
+  const { repeat, ...matParams } = fallbackParams;
+  const slotSpec = PBR_SLOTS[slotName] ?? null;
+
+  const material = new THREE.MeshStandardMaterial({
+    roughness: 0.85,
+    metalness: 0.0,
+    ...matParams,
+  });
+
+  if (matParams.aoMapIntensity !== undefined) {
+    material.aoMapIntensity = matParams.aoMapIntensity;
+  } else if (slotSpec) {
+    material.aoMapIntensity = slotSpec.aoMapIntensity;
+  }
+
+  material.userData.pbrSlot = {
+    slotName,
+    basePath: slotSpec ? slotSpec.basePath : `./assets/textures/${slotName}/`,
+    files: slotSpec ? slotSpec.files : { diff: 'diff.jpg', nor_gl: 'nor_gl.jpg', arm: 'arm.jpg' },
+    repeat: repeat ?? (slotSpec ? slotSpec.defaultRepeat : [1, 1]),
+    aoMapIntensity: material.aoMapIntensity,
+    hydrated: false,
+  };
+
+  pbrMaterialRegistry.push(material);
+  return material;
+}
+
+/**
+ * Stage 4 opt-in helper: hydrates a registered PBR material from `./assets/textures/<slotName>/`
+ * once Poly Haven 1K JPGs (`diff.jpg`, `nor_gl.jpg`, `arm.jpg`) are added to the repo.
+ * Binds packed ARM texture to aoMap (channel 1 / uv1, falling back to channel 0), roughnessMap, and metalnessMap.
+ *
+ * @param {THREE.MeshStandardMaterial} material
+ * @param {{ aoChannel?: number }} [options]
+ * @returns {Promise<boolean>}
+ */
+export async function hydratePBRMaterial(material, options = {}) {
+  const info = material?.userData?.pbrSlot;
+  if (!info || info.hydrated) return false;
+
+  const [repX, repY] = info.repeat;
+  const [diffTex, norTex, armTex] = await Promise.all([
+    loadTextureOptional(info.basePath + info.files.diff, {
+      colorSpace: THREE.SRGBColorSpace,
+      repeatX: repX,
+      repeatY: repY,
+    }),
+    loadTextureOptional(info.basePath + info.files.nor_gl, {
+      colorSpace: THREE.NoColorSpace,
+      repeatX: repX,
+      repeatY: repY,
+    }),
+    loadTextureOptional(info.basePath + info.files.arm, {
+      colorSpace: THREE.NoColorSpace,
+      repeatX: repX,
+      repeatY: repY,
+    }),
+  ]);
+
+  let applied = false;
+  if (diffTex) {
+    material.map = diffTex;
+    applied = true;
+  }
+  if (norTex) {
+    material.normalMap = norTex;
+    applied = true;
+  }
+  if (armTex) {
+    // Channel 1 uses uv1 (populated by ensureUV1 / mergeMaterialBuckets); override via options.aoChannel = 0 if needed
+    armTex.channel = options.aoChannel ?? 1;
+    material.aoMap = armTex;
+    material.aoMapIntensity = info.aoMapIntensity;
+    material.roughnessMap = armTex;
+    material.metalnessMap = armTex;
+    applied = true;
+  }
+
+  if (applied) {
+    info.hydrated = true;
+    material.needsUpdate = true;
+  }
+  return applied;
+}
+
+/**
+ * Returns all materials created through createPBRMaterial() for batch Stage 4 hydration.
+ */
+export function getRegisteredPBRMaterials() {
+  return pbrMaterialRegistry;
+}
+
+// ---------------------------------------------------------------------------
+// Shared geometry normalization & material-bucket merging helpers
+// ---------------------------------------------------------------------------
+
+/**
+ * Ensures a BufferGeometry has `uv` and `uv1` attributes so future Stage 4 `aoMap`
+ * textures work cleanly across both merged and standalone meshes.
+ *
+ * @param {THREE.BufferGeometry} geometry
+ * @returns {THREE.BufferGeometry}
+ */
+export function ensureUV1(geometry) {
+  const posCount = geometry.attributes.position.count;
+  if (!geometry.attributes.uv) {
+    geometry.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(posCount * 2), 2));
+  }
+  if (!geometry.attributes.uv1) {
+    geometry.setAttribute('uv1', geometry.attributes.uv.clone());
+  }
+  return geometry;
+}
+
+/**
+ * Normalizes a geometry into a non-indexed clone with uniform `position`, `normal`,
+ * `uv`, and `uv1` attributes, optionally baked by a 4x4 transform matrix.
+ *
+ * @param {THREE.BufferGeometry} sourceGeo
+ * @param {THREE.Matrix4 | null} [matrix]
+ * @returns {THREE.BufferGeometry}
+ */
+export function prepareGeometryForMerge(sourceGeo, matrix = null) {
+  const g = sourceGeo.index ? sourceGeo.toNonIndexed() : sourceGeo.clone();
+  if (matrix) {
+    g.applyMatrix4(matrix);
+  }
+  if (!g.attributes.normal) {
+    g.computeVertexNormals();
+  }
+  ensureUV1(g);
+
+  // Strip non-uniform extra attributes (e.g., vertex colors or tangents) so mergeGeometries never fails
+  for (const attrName of Object.keys(g.attributes)) {
+    if (attrName !== 'position' && attrName !== 'normal' && attrName !== 'uv' && attrName !== 'uv1') {
+      g.deleteAttribute(attrName);
+    }
+  }
+  return g;
+}
+
+/**
+ * Collects geometries grouped by material and emits one merged Mesh per material bucket,
+ * drastically reducing WebGL draw calls.
+ */
+export class GeometryBatcher {
+  constructor() {
+    /** @type {Map<THREE.Material, { geometries: THREE.BufferGeometry[], castShadow: boolean, receiveShadow: boolean, name: string }>} */
+    this.buckets = new Map();
+    this._tempMatrix = new THREE.Matrix4();
+    this._tempQuat = new THREE.Quaternion();
+    this._tempPos = new THREE.Vector3();
+    this._tempScale = new THREE.Vector3();
+  }
+
+  /**
+   * Adds a geometry transformed by position, euler rotation, and scale into a material bucket.
+   *
+   * @param {THREE.BufferGeometry} geometry
+   * @param {THREE.Material} material
+   * @param {Object} [opts]
+   */
+  add(geometry, material, opts = {}) {
+    const {
+      x = 0,
+      y = 0,
+      z = 0,
+      rx = 0,
+      ry = 0,
+      rz = 0,
+      sx = 1,
+      sy = 1,
+      sz = 1,
+      matrix = null,
+      castShadow = true,
+      receiveShadow = true,
+      name = 'MergedBatch',
+    } = opts;
+
+    let bakeMatrix = matrix;
+    if (!bakeMatrix && (x || y || z || rx || ry || rz || sx !== 1 || sy !== 1 || sz !== 1)) {
+      this._tempPos.set(x, y, z);
+      this._tempQuat.setFromEuler(new THREE.Euler(rx, ry, rz));
+      this._tempScale.set(sx, sy, sz);
+      this._tempMatrix.compose(this._tempPos, this._tempQuat, this._tempScale);
+      bakeMatrix = this._tempMatrix;
+    }
+
+    const prepared = prepareGeometryForMerge(geometry, bakeMatrix);
+    let bucket = this.buckets.get(material);
+    if (!bucket) {
+      bucket = { geometries: [], castShadow, receiveShadow, name };
+      this.buckets.set(material, bucket);
+    } else {
+      bucket.castShadow = bucket.castShadow || castShadow;
+      bucket.receiveShadow = bucket.receiveShadow || receiveShadow;
+    }
+    bucket.geometries.push(prepared);
+  }
+
+  /**
+   * Walks an existing Object3D hierarchy, bakes world/relative transforms of every Mesh,
+   * and adds them into material buckets. Disposes temporary leaf geometries afterward.
+   *
+   * @param {THREE.Object3D} root
+   * @param {{ disposeSources?: boolean, namePrefix?: string }} [opts]
+   */
+  addObjectTree(root, opts = {}) {
+    const { disposeSources = true, namePrefix = 'Merged' } = opts;
+    root.updateMatrixWorld(true);
+    const seenGeos = new Set();
+
+    root.traverse((obj) => {
+      if (!obj.isMesh || !obj.geometry || !obj.material) return;
+      const mat = Array.isArray(obj.material) ? obj.material[0] : obj.material;
+      this.add(obj.geometry, mat, {
+        matrix: obj.matrixWorld,
+        castShadow: obj.castShadow,
+        receiveShadow: obj.receiveShadow,
+        name: `${namePrefix}_${mat.name || 'Mat'}`,
+      });
+      if (disposeSources) seenGeos.add(obj.geometry);
+    });
+
+    if (disposeSources) {
+      for (const g of seenGeos) g.dispose();
+    }
+  }
+
+  /**
+   * Merges every material bucket into a single Mesh and returns a Group containing them.
+   *
+   * @param {string} [groupName]
+   * @returns {THREE.Group}
+   */
+  buildGroup(groupName = 'MergedGroup') {
+    const group = new THREE.Group();
+    group.name = groupName;
+
+    let idx = 0;
+    for (const [material, bucket] of this.buckets.entries()) {
+      if (bucket.geometries.length === 0) continue;
+      const merged = mergeGeometries(bucket.geometries, false);
+      for (const g of bucket.geometries) g.dispose();
+      if (!merged) continue;
+
+      const mesh = new THREE.Mesh(merged, material);
+      mesh.name = `${bucket.name}_${idx++}`;
+      mesh.castShadow = bucket.castShadow;
+      mesh.receiveShadow = bucket.receiveShadow;
+      group.add(mesh);
+    }
+
+    this.buckets.clear();
+    return group;
   }
 }
