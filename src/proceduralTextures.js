@@ -157,23 +157,29 @@ function generateSlotCanvases(slotName, size) {
       let rough = 225;
 
       if (slotName === 'rock_06') {
-        // Stratified sandstone bands, vertical fractures, fine mineral grit & subtle crevice AO
-        normalStrength = 3.2;
+        // Stratified sandstone bands, softened vertical fractures & fine mineral sandstone grit
+        normalStrength = 2.3;
         const warp = (tileFbm(u, v, 4, 4, 3, 11) - 0.5) * 0.08;
         const vW = (v + warp + 1) % 1;
-        const strata = 0.5 + 0.5 * Math.sin(vW * Math.PI * 16) * 0.65 + 0.35 * Math.sin(vW * Math.PI * 34);
+        const strata = 0.5 + 0.5 * Math.sin(vW * Math.PI * 16) * 0.62 + 0.38 * Math.sin(vW * Math.PI * 34);
         const fractureField = Math.abs(tileFbm(u, v, 8, 2, 3, 29) - 0.5) * 2.0;
-        const fracture = Math.pow(clamp(1.0 - fractureField * 4.5, 0, 1), 1.8);
+        const fracture = Math.pow(clamp(1.0 - fractureField * 3.8, 0, 1), 2.1);
         const grit = tileFbm(u, v, 24, 24, 2, 47);
+        const fineGrit = tileFbm(u, v, 36, 36, 2, 59);
+        const microSand = tileNoise(u, v, 64, 64, 67);
 
-        h = clamp(0.45 + strata * 0.28 + (grit - 0.5) * 0.24 - fracture * 0.52, 0, 1);
-        const ao = 1.0 - fracture * 0.36 - (1.0 - strata) * 0.09;
-        const grain = 0.92 + grit * 0.14;
-        const lum = clamp(240 * ao * grain, 115, 252);
+        h = clamp(
+          0.46 + strata * 0.25 + (grit - 0.5) * 0.2 + (fineGrit - 0.5) * 0.14 - fracture * 0.28,
+          0,
+          1
+        );
+        const ao = 1.0 - fracture * 0.19 - (1.0 - strata) * 0.055;
+        const grain = 0.91 + grit * 0.1 + fineGrit * 0.06 + (microSand - 0.5) * 0.04;
+        const lum = clamp(240 * ao * grain, 168, 252);
         r = lum;
         g = lum * 0.985;
         b = lum * 0.955;
-        rough = clamp(Math.round(218 + fracture * 34 + (1 - grit) * 22), 185, 255);
+        rough = clamp(Math.round(220 + fracture * 22 + (1 - fineGrit) * 22), 190, 255);
       } else if (slotName === 'roof_tiles') {
         // Scalloped Japanese kawara tile rows with crisp tile-edge normal depth & faint moss variation
         normalStrength = 3.6;
@@ -283,20 +289,33 @@ function generateSlotCanvases(slotName, size) {
         b = clamp(Math.round(224 * baseShade - moss * 32), 102, 244);
         rough = clamp(Math.round(206 + mortar * 46 + (1 - grit) * 24), 175, 255);
       } else {
-        // ground_soil: packed earth, dry grass patches & micro-pebble noise
-        normalStrength = 2.2;
+        // ground_soil: fine packed-earth, dry-grass micro-variation & micro-pebble grit
+        normalStrength = 2.65;
         const soil = tileFbm(u, v, 6, 6, 3, 281);
-        const grass = tileFbm(u, v, 10, 10, 3, 293);
-        const pebbles = tileNoise(u, v, 40, 40, 307);
-        const pebbleBump = pebbles > 0.82 ? (pebbles - 0.82) * 3.0 : 0.0;
-        const grassMask = clamp((grass - 0.52) * 2.6, 0, 1);
+        const midEarth = tileFbm(u, v, 16, 16, 3, 287);
+        const grass = tileFbm(u, v, 12, 12, 3, 293);
+        const fineGrass = tileFbm(u, v, 28, 28, 2, 299);
+        const pebbles = tileNoise(u, v, 48, 48, 307);
+        const microGrit = tileNoise(u, v, 96, 96, 313);
+        const pebbleBump = pebbles > 0.78 ? (pebbles - 0.78) * 3.1 : 0.0;
+        const grassMask = clamp((grass * 0.68 + fineGrass * 0.32 - 0.48) * 2.8, 0, 1);
 
-        h = clamp(0.45 + (soil - 0.5) * 0.28 + pebbleBump * 0.45 + grassMask * 0.1, 0, 1);
-        const baseLum = 224 + (soil - 0.5) * 34 + pebbleBump * 18;
-        r = clamp(Math.round(baseLum - grassMask * 22), 150, 250);
-        g = clamp(Math.round(baseLum * 0.99 - grassMask * 6), 155, 250);
-        b = clamp(Math.round(baseLum * 0.94 - grassMask * 26), 140, 244);
-        rough = clamp(Math.round(228 + (1 - soil) * 24), 210, 255);
+        h = clamp(
+          0.45 +
+            (soil - 0.5) * 0.22 +
+            (midEarth - 0.5) * 0.2 +
+            (microGrit - 0.5) * 0.12 +
+            pebbleBump * 0.42 +
+            grassMask * 0.12,
+          0,
+          1
+        );
+        const baseLum =
+          222 + (soil - 0.5) * 28 + (midEarth - 0.5) * 26 + (microGrit - 0.5) * 18 + pebbleBump * 20;
+        r = clamp(Math.round(baseLum - grassMask * 26), 135, 250);
+        g = clamp(Math.round(baseLum * 0.99 - grassMask * 7), 142, 250);
+        b = clamp(Math.round(baseLum * 0.93 - grassMask * 30), 128, 244);
+        rough = clamp(Math.round(224 + (1 - midEarth) * 22 + (1 - microGrit) * 10), 205, 255);
       }
 
       heights[pIdx] = h;

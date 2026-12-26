@@ -214,11 +214,12 @@ const { waterGroup, updateWater, syncLighting: syncWaterLighting } = createCanal
   fogColor: LIGHTING_PRESETS.afternoon.fog.color,
   fogDensity: LIGHTING_PRESETS.afternoon.fog.density,
 });
+syncWaterLighting(lighting);
 const { cliffStructuresGroup } = createCliffStructures(scene);
 const { villageRoot, houseFootprints, buildingCount, lanternEmissiveMat } = createVillage(scene);
 createPlaceholders(scene);
 
-// Register emissive lantern materials for future Stage 4B/4C sunset & night scaling
+// Register emissive lantern materials for Stage 4B sunset warmth & Stage 4C night scaling
 lighting.registerLanternMaterial(lanternCoreMaterial);
 lighting.registerLanternMaterial(lanternEmissiveMat);
 
@@ -438,6 +439,8 @@ scene.add(zoneOverlayGroup);
 const hudContainer = document.getElementById('hud-container');
 const hudToggle = document.getElementById('hud-toggle');
 const presetButtons = Array.from(document.querySelectorAll('[data-preset]'));
+const lightingButtons = Array.from(document.querySelectorAll('[data-lighting]'));
+const lightingBadgeEl = document.getElementById('stage-lighting-badge');
 const qualityButtons = Array.from(document.querySelectorAll('[data-quality]'));
 const zoneToggle = document.getElementById('toggle-zone-overlay');
 const zoneLegend = document.getElementById('zone-legend');
@@ -447,6 +450,20 @@ if (zoneFootprintsLabel) {
 }
 const fpsEl = document.getElementById('fps-value');
 const drawCallsEl = document.getElementById('draw-calls-value');
+
+function selectLightingPreset(presetId, duration = 600) {
+  const cfg = LIGHTING_PRESETS[presetId];
+  if (!cfg) return;
+  lighting.applyPreset(presetId, { duration });
+  syncWaterLighting(lighting);
+
+  for (const btn of lightingButtons) {
+    btn.classList.toggle('is-active', btn.dataset.lighting === presetId);
+  }
+  if (lightingBadgeEl) {
+    lightingBadgeEl.textContent = cfg.label;
+  }
+}
 
 function applyQuality(level) {
   const cfg = QUALITY_PRESETS[level] ?? QUALITY_PRESETS.medium;
@@ -480,6 +497,12 @@ for (const btn of presetButtons) {
     const key = btn.dataset.preset;
     setActivePresetButton(key);
     goToPreset(key, false);
+  });
+}
+
+for (const btn of lightingButtons) {
+  btn.addEventListener('click', () => {
+    selectLightingPreset(btn.dataset.lighting, 600);
   });
 }
 
@@ -544,6 +567,10 @@ function animate(now) {
     }
   }
 
+  if (lighting.update(now)) {
+    syncWaterLighting(lighting);
+  }
+
   updateTerrain(elapsed);
   updateWater(elapsed);
   updateBridgeAndWaterfront(elapsed);
@@ -573,9 +600,8 @@ window.konohaStage1 = {
   lighting,
   LIGHTING_PRESETS,
   registerLightingPreset,
-  applyLightingPreset(presetId) {
-    lighting.applyPreset(presetId);
-    syncWaterLighting(lighting);
+  applyLightingPreset(presetId, duration = 0) {
+    selectLightingPreset(presetId, duration);
   },
   STAGE_ANCHORS,
   PBR_SLOTS,

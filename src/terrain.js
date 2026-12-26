@@ -419,11 +419,11 @@ function buildSandstoneCliff() {
   const colors = new Float32Array(vertCount * 3);
   const indices = [];
 
-  // Calibrated sandstone vertex palette
+  // Calibrated sandstone vertex palette (softened crevices for natural weathered sandstone)
   const cLit = new THREE.Color('#C8B08E');
   const cRidge = new THREE.Color('#D8C3A5');
-  const cCrevice = new THREE.Color('#6E5D4B');
-  const cDeep = new THREE.Color('#4E4237');
+  const cCrevice = new THREE.Color('#7F6D5A');
+  const cDeep = new THREE.Color('#655547');
   const cRecess = new THREE.Color('#B59F81');
   const cRimMoss = new THREE.Color('#677358');
   const cBackHill = new THREE.Color('#5A6B5C');
@@ -489,9 +489,9 @@ function buildSandstoneCliff() {
       uvs[vi * 2 + 1] = v * 5.0;
 
       const rockMottle = clamp(0.5 + 0.5 * fbm2D(x * 0.045 + 1.2, y * 0.055 - 0.8, 3), 0, 1);
-      tmpColor.copy(cLit).lerp(cRidge, clamp(ridgeFactor * 0.85 + rockMottle * 0.25, 0, 1));
-      tmpColor.lerp(cCrevice, creviceFactor * 0.75);
-      tmpColor.lerp(cDeep, deepFissureFactor * 0.78);
+      tmpColor.copy(cLit).lerp(cRidge, clamp(ridgeFactor * 0.82 + rockMottle * 0.24, 0, 1));
+      tmpColor.lerp(cCrevice, creviceFactor * 0.52);
+      tmpColor.lerp(cDeep, deepFissureFactor * 0.45);
       tmpColor.lerp(cRecess, recessMask * 0.78);
       tmpColor.lerp(cRimMoss, clamp(plateauMask * 0.58 + outerCurve * 0.3, 0, 0.68));
       tmpColor.lerp(cBackHill, backSlopeMask * 0.68);
@@ -526,7 +526,7 @@ function buildSandstoneCliff() {
     roughness: 0.92,
     metalness: 0.02,
     repeat: [1, 1], // UVs already scaled 10x5 above
-    normalScale: 0.78,
+    normalScale: 0.56,
   });
 
   const cliffMesh = new THREE.Mesh(geo, mat);
@@ -538,7 +538,7 @@ function buildSandstoneCliff() {
 
 /**
  * Distant misty mountain range blended smoothly into the village outskirts and outer
- * foothill skirt with cooler, mistier aerial-perspective tones (zero hard cone base seam).
+ * foothill skirt with soft aerial-perspective tones (zero hard cone base seam).
  */
 function buildDistantMountainRidge() {
   const segX = 116;
@@ -554,10 +554,10 @@ function buildDistantMountainRidge() {
   const colors = new Float32Array(cols * rows * 3);
   const indices = [];
 
-  // Cooler, mistier aerial-perspective mountain palette blending into #CAD2D0 horizon fog
-  const cFoot = new THREE.Color('#64766E');
-  const cMid = new THREE.Color('#778A91');
-  const cPeak = new THREE.Color('#95A7B0');
+  // Softened aerial-perspective mountain palette blending seamlessly into afternoon & sunset haze
+  const cFoot = new THREE.Color('#74857F');
+  const cMid = new THREE.Color('#92A2A6');
+  const cPeak = new THREE.Color('#B3C0C4');
   const tmpColor = new THREE.Color();
 
   for (let iz = 0; iz <= segZ; iz++) {
@@ -705,8 +705,8 @@ function buildOuterHorizonTerrain() {
       positions[vi * 3] = x;
       positions[vi * 3 + 1] = y;
       positions[vi * 3 + 2] = z;
-      uvs[vi * 2] = fx * 30;
-      uvs[vi * 2 + 1] = fz * 30;
+      uvs[vi * 2] = fx * 48;
+      uvs[vi * 2 + 1] = fz * 48;
 
       const patch = clamp(0.5 + 0.5 * fbm2D(x * 0.032 + 4.1, z * 0.032 - 2.3, 3), 0, 1);
       tmpColor.copy(cEarth).lerp(cMeadow, clamp(smoothstep(0.0, 24.0, outDist) * (0.4 + patch * 0.5) + patch * 0.25, 0, 0.85));
@@ -741,8 +741,8 @@ function buildOuterHorizonTerrain() {
     vertexColors: true,
     roughness: 0.95,
     metalness: 0.0,
-    repeat: [1, 1], // UVs already scaled 30x30
-    normalScale: 0.5,
+    repeat: [1, 1], // UVs already scaled 48x48
+    normalScale: 0.62,
   });
 
   const mesh = new THREE.Mesh(geo, mat);
@@ -754,9 +754,9 @@ function buildOuterHorizonTerrain() {
 
 /**
  * Generates an upward-facing terraced terrain strip sampled directly from getTerrainHeight(x, z),
- * textured with the Stage 4A `ground_soil` procedural PBR maps so bare terrain has tactile detail.
+ * textured with high-frequency `ground_soil` procedural PBR maps so foreground dirt/grass stays crisp.
  */
-function buildGroundStrip(name, xMin, xMax, zMin, zMax, segX, segZ) {
+function buildGroundStrip(name, xMin, xMax, zMin, zMax, segX, segZ, uvRepeatX = 36, uvRepeatZ = 24) {
   const cols = segX + 1;
   const rows = segZ + 1;
   const positions = new Float32Array(cols * rows * 3);
@@ -782,8 +782,8 @@ function buildGroundStrip(name, xMin, xMax, zMin, zMax, segX, segZ) {
       positions[vi * 3] = x;
       positions[vi * 3 + 1] = y;
       positions[vi * 3 + 2] = z;
-      uvs[vi * 2] = fx * 22;
-      uvs[vi * 2 + 1] = fz * 14;
+      uvs[vi * 2] = fx * uvRepeatX;
+      uvs[vi * 2 + 1] = fz * uvRepeatZ;
 
       const patch = clamp(0.5 + 0.5 * fbm2D(x * 0.042 + 4.1, z * 0.042 - 2.3, 3), 0, 1);
       tmpColor.copy(cEarth).lerp(cWarmEarth, patch * 0.65);
@@ -825,8 +825,8 @@ function buildGroundStrip(name, xMin, xMax, zMin, zMax, segX, segZ) {
     vertexColors: true,
     roughness: 0.94,
     metalness: 0.0,
-    repeat: [1, 1], // UVs already scaled 22x14 above
-    normalScale: 0.58,
+    repeat: [1, 1], // UVs already scaled by uvRepeatX x uvRepeatZ above
+    normalScale: 0.72,
   });
 
   const mesh = new THREE.Mesh(geo, mat);
@@ -1017,8 +1017,8 @@ export function createTerrain(scene) {
   terrainGroup.add(buildDistantMountainRidge());
   terrainGroup.add(buildOuterHorizonTerrain());
 
-  terrainGroup.add(buildGroundStrip('VillageGroundNorth', -142, 142, -53, 44, 160, 88));
-  terrainGroup.add(buildGroundStrip('VillageGroundSouth', -142, 142, 62, 96, 160, 32));
+  terrainGroup.add(buildGroundStrip('VillageGroundNorth', -142, 142, -53, 44, 160, 88, 36, 24));
+  terrainGroup.add(buildGroundStrip('VillageGroundSouth', -142, 142, 62, 96, 160, 32, 36, 14));
 
   terrainGroup.add(buildRoadsAndPlaza());
   terrainGroup.add(buildCanalStructure());

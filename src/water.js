@@ -5,21 +5,62 @@ function clamp(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
 }
 
+function lerp(a, b, t) {
+  return a + (b - a) * t;
+}
+
+function hashPeriodic(ix, iy, px, py, seed) {
+  const wx = ((ix % px) + px) % px;
+  const wy = ((iy % py) + py) % py;
+  const s = Math.sin(wx * 127.1 + wy * 311.7 + seed * 74.7) * 43758.5453123;
+  return s - Math.floor(s);
+}
+
 /**
- * Generates a tileable multi-directional water ripple normal map using a 3x3 Sobel filter.
+ * Tileable 2D value noise with exact integer periods (px, py) for seamless wrapping.
  */
-function makeWaterNormalTexture(size = 256, seed = 0, repeatX = 36, repeatY = 3.2) {
+function tileNoise(u, v, px, py, seed = 1) {
+  const x = u * px;
+  const y = v * py;
+  const ix = Math.floor(x);
+  const iy = Math.floor(y);
+  const fx = x - ix;
+  const fy = y - iy;
+  const ux = fx * fx * (3 - 2 * fx);
+  const uy = fy * fy * (3 - 2 * fy);
+
+  const a = hashPeriodic(ix, iy, px, py, seed);
+  const b = hashPeriodic(ix + 1, iy, px, py, seed);
+  const c = hashPeriodic(ix, iy + 1, px, py, seed);
+  const d = hashPeriodic(ix + 1, iy + 1, px, py, seed);
+
+  return lerp(lerp(a, b, ux), lerp(c, d, ux), uy);
+}
+
+/**
+ * Generates a seamless directional wind-driven water normal map stretched horizontally
+ * along the canal flow (X axis, ~4:1 elongation using layered directional fBM noise
+ * rather than intersecting regular sine waves — eliminates polka-dot/honeycomb artifacts).
+ */
+function makeElongatedWaterNormalTexture(size = 256, seed = 11, repeatX = 16, repeatY = 2.6) {
   const heights = new Float32Array(size * size);
+
   for (let y = 0; y < size; y++) {
-    const ny = (y / size) * Math.PI * 2;
+    const v = y / size;
     for (let x = 0; x < size; x++) {
-      const nx = (x / size) * Math.PI * 2;
-      const w1 = Math.sin(nx * 2 + ny * 3 + seed) * 0.36;
-      const w2 = Math.sin(nx * 5 - ny * 4 + seed * 1.7) * 0.25;
-      const w3 = Math.cos(nx * 8 + ny * 7 - seed * 0.9) * 0.16;
-      const w4 = Math.sin(nx * 14 - ny * 11 + seed * 2.3) * 0.1;
-      const w5 = Math.cos(nx * 20 + ny * 17 + seed * 3.1) * 0.06;
-      heights[y * size + x] = w1 + w2 + w3 + w4 + w5;
+      const u = x / size;
+
+      // Gentle cross-flow domain warp so ripple bands undulate organically
+      const warpV = (tileNoise(u, v, 3, 6, seed + 1.3) - 0.5) * 0.045;
+      const vw = (v + warpV + 1.0) % 1.0;
+
+      // ~4:1 horizontally elongated multi-octave directional fBM ripples (low freq X, higher freq Y)
+      const o1 = tileNoise(u, vw, 4, 16, seed + 5.1) * 0.44;
+      const o2 = tileNoise(u, vw, 8, 32, seed + 17.7) * 0.3;
+      const o3 = tileNoise(u, vw, 16, 60, seed + 31.4) * 0.17;
+      const o4 = tileNoise(u, vw, 28, 96, seed + 53.9) * 0.09;
+
+      heights[y * size + x] = o1 + o2 + o3 + o4;
     }
   }
 
@@ -29,7 +70,7 @@ function makeWaterNormalTexture(size = 256, seed = 0, repeatX = 36, repeatY = 3.
   const ctx = canvas.getContext('2d');
   const img = ctx.createImageData(size, size);
   const d = img.data;
-  const strength = 2.4;
+  const strength = 1.65;
 
   const sample = (x, y) => heights[(((y % size) + size) % size) * size + (((x % size) + size) % size)];
 
@@ -47,7 +88,8 @@ function makeWaterNormalTexture(size = 256, seed = 0, repeatX = 36, repeatY = 3.
       const gx = (tr + 2 * r + br) - (tl + 2 * l + bl);
       const gy = (bl + 2 * b + br) - (tl + 2 * t + tr);
 
-      const nx = -gx * strength;
+      // Emphasize cross-canal slope (gy) slightly over along-canal slope (gx) for calm horizontal shimmer
+      const nx = -gx * strength * 0.65;
       const ny = gy * strength;
       const nz = 1.0;
       const invLen = 1.0 / Math.sqrt(nx * nx + ny * ny + nz * nz);
@@ -86,6 +128,7 @@ const FOAM_FRAGMENT_SHADER = /* glsl */ `
   uniform vec3 uSunColor;
   uniform vec3 uFogColor;
   uniform float uFogDensity;
+  uniform vec3 uFoamTint;
   uniform vec4 uBoats[3];      // xyz = center (x, 0, z), w = halfLength
   uniform vec4 uDocks[4];      // x = centerX, y = innerZ, z = halfWidth, w = bankDir
 
@@ -116,18 +159,16 @@ const FOAM_FRAGMENT_SHADER = /* glsl */ `
   void main() {
     vec2 wp = vWorldPos.xz;
 
-    // Animated organic water ripple noise for lacy shoreline foam
-    float n1 = vnoise(wp * 0.95 + vec2(uTime * 0.28, uTime * 0.14));
-    float n2 = vnoise(wp * 2.15 - vec2(uTime * 0.36, -uTime * 0.22));
+    // Horizontally elongated wind-driven noise for calm shimmering water & subtle edge foam
+    float n1 = vnoise(vec2(wp.x * 0.35 + uTime * 0.16, wp.y * 1.45 + uTime * 0.05));
+    float n2 = vnoise(vec2(wp.x * 0.72 - uTime * 0.11, wp.y * 2.85 - uTime * 0.04));
     float lacy = n1 * 0.62 + n2 * 0.38;
 
     // 1. Stone embankment walls at Z = 44.0 and Z = 62.0
-    float dWallN = abs(wp.y - 44.0);
-    float dWallS = abs(wp.y - 62.0);
-    float dWall = min(dWallN, dWallS);
-    float wallWave = sin(dWall * 7.5 - uTime * 2.2 + n1 * 3.0) * 0.5 + 0.5;
-    float wallFoam = smoothstep(0.92, 0.06, dWall) * (0.45 + 0.55 * lacy)
-                   + smoothstep(1.35, 0.22, dWall) * smoothstep(0.68, 0.95, wallWave) * 0.25;
+    float dWall = min(abs(wp.y - 44.0), abs(wp.y - 62.0));
+    float wallWave = sin(dWall * 7.2 - uTime * 1.8 + n1 * 2.4) * 0.5 + 0.5;
+    float wallFoam = smoothstep(0.78, 0.05, dWall) * (0.42 + 0.58 * lacy)
+                   + smoothstep(1.18, 0.18, dWall) * smoothstep(0.72, 0.96, wallWave) * 0.2;
 
     // 2. Main & side bridge abutments (X = 0, -58, +62 near bank walls)
     float abutFoam = 0.0;
@@ -136,10 +177,10 @@ const FOAM_FRAGMENT_SHADER = /* glsl */ `
     float bHalfW[3];
     bHalfW[0] = 4.6; bHalfW[1] = 3.1; bHalfW[2] = 3.1;
     for (int i = 0; i < 3; i++) {
-      float dN = sdBox2D(wp - vec2(bXs[i], 44.1), vec2(bHalfW[i], 0.95));
-      float dS = sdBox2D(wp - vec2(bXs[i], 61.9), vec2(bHalfW[i], 0.95));
+      float dN = sdBox2D(wp - vec2(bXs[i], 44.1), vec2(bHalfW[i], 0.92));
+      float dS = sdBox2D(wp - vec2(bXs[i], 61.9), vec2(bHalfW[i], 0.92));
       float dA = min(dN, dS);
-      abutFoam = max(abutFoam, smoothstep(1.15, 0.0, dA) * (0.5 + 0.5 * lacy));
+      abutFoam = max(abutFoam, smoothstep(1.05, 0.0, dA) * (0.45 + 0.55 * lacy));
     }
 
     // 3. Stone dock quays jutting into canal
@@ -147,38 +188,36 @@ const FOAM_FRAGMENT_SHADER = /* glsl */ `
     for (int i = 0; i < 4; i++) {
       vec4 dk = uDocks[i];
       float dD = sdBox2D(wp - vec2(dk.x, dk.y), vec2(dk.z, 1.25));
-      float dWave = sin(dD * 6.5 - uTime * 2.0 + n2 * 2.5) * 0.5 + 0.5;
-      dockFoam = max(dockFoam, smoothstep(0.85, 0.0, dD) * (0.45 + 0.55 * lacy) + smoothstep(1.4, 0.1, dD) * smoothstep(0.7, 0.96, dWave) * 0.22);
+      float dWave = sin(dD * 6.4 - uTime * 1.7 + n2 * 2.2) * 0.5 + 0.5;
+      dockFoam = max(dockFoam, smoothstep(0.76, 0.0, dD) * (0.42 + 0.58 * lacy) + smoothstep(1.25, 0.1, dD) * smoothstep(0.74, 0.97, dWave) * 0.18);
     }
 
-    // 4. Concentric hull-lap ripples & foam around all 3 moored wooden boats
+    // 4. Subtle concentric hull-lap ripples & foam around all 3 moored wooden boats
     float boatFoam = 0.0;
     for (int i = 0; i < 3; i++) {
       vec4 bt = uBoats[i];
       vec2 rel = wp - vec2(bt.x, bt.z);
-      // Elliptical hull distance approximation (3.55m x 1.04m)
       vec2 scaled = rel / vec2(bt.w, 1.05);
       float ellDist = (length(scaled) - 1.0) * 1.45;
-      float ring = sin(ellDist * 9.0 - uTime * 2.6 + n1 * 2.0) * 0.5 + 0.5;
-      float hullBand = smoothstep(0.55, -0.05, ellDist) * smoothstep(-0.35, 0.02, ellDist) * (0.55 + 0.45 * lacy);
-      float rippleRing = smoothstep(1.65, 0.15, ellDist) * smoothstep(-0.02, 0.08, ellDist) * smoothstep(0.72, 0.98, ring) * 0.34;
+      float ring = sin(ellDist * 8.5 - uTime * 2.2 + n1 * 1.8) * 0.5 + 0.5;
+      float hullBand = smoothstep(0.48, -0.04, ellDist) * smoothstep(-0.32, 0.02, ellDist) * (0.5 + 0.5 * lacy);
+      float rippleRing = smoothstep(1.45, 0.14, ellDist) * smoothstep(-0.02, 0.08, ellDist) * smoothstep(0.74, 0.98, ring) * 0.28;
       boatFoam = max(boatFoam, hullBand + rippleRing);
     }
 
-    // 5. Subtle warm sun-glint shimmer across rippled open canal water
+    // 5. Elongated calm sun-glint shimmer across rippled water (tracks live Afternoon / Sunset tint)
     vec3 viewDir = normalize(cameraPosition - vWorldPos);
-    vec3 rippleN = normalize(vec3((n1 - 0.5) * 0.28, 1.0, (n2 - 0.5) * 0.28));
+    vec3 rippleN = normalize(vec3((n1 - 0.5) * 0.12, 1.0, (n2 - 0.5) * 0.22));
     vec3 halfVec = normalize(normalize(uSunDir) + viewDir);
-    float specGlint = pow(max(dot(rippleN, halfVec), 0.0), 96.0) * 0.52;
+    float specGlint = pow(max(dot(rippleN, halfVec), 0.0), 110.0) * 0.45;
 
-    float foamAlpha = clamp(max(max(wallFoam, abutFoam), max(dockFoam, boatFoam)) * 0.46, 0.0, 0.55);
-    vec3 foamCol = vec3(0.86, 0.91, 0.89);
+    float foamAlpha = clamp(max(max(wallFoam, abutFoam), max(dockFoam, boatFoam)) * 0.4, 0.0, 0.46);
     vec3 glintCol = uSunColor * specGlint;
 
-    float outAlpha = clamp(foamAlpha + specGlint * 0.55, 0.0, 0.68);
+    float outAlpha = clamp(foamAlpha + specGlint * 0.48, 0.0, 0.6);
     if (outAlpha < 0.015) discard;
 
-    vec3 color = mix(glintCol, foamCol, clamp(foamAlpha / max(outAlpha, 0.001), 0.0, 1.0));
+    vec3 color = mix(glintCol, uFoamTint, clamp(foamAlpha / max(outAlpha, 0.001), 0.0, 1.0));
 
     // Match scene FogExp2 cleanly so distant canal foam fades seamlessly into horizon haze
     float camDist = length(cameraPosition - vWorldPos);
@@ -191,9 +230,9 @@ const FOAM_FRAGMENT_SHADER = /* glsl */ `
 `;
 
 /**
- * Builds the Stage 4A upgraded animated canal water (dual-layer scrolling procedural
- * normal maps reflecting the procedural PMREM sky + warm sun glint + shoreline foam
- * along stone walls, bridge abutments, docks, and all 3 moored boats).
+ * Builds the Stage 4B calm shimmering canal water with ~4:1 horizontally elongated
+ * directional fBM ripples (eliminating repeating polka-dot/honeycomb artifacts),
+ * cooled #2D5A57 / #1E3F3E palette, live Afternoon/Sunset reflection sync, and subtle shoreline foam.
  * Total draw cost: 3 draw calls.
  *
  * @param {THREE.Scene} scene
@@ -203,22 +242,22 @@ export function createCanalWater(scene, options = {}) {
   const waterGroup = new THREE.Group();
   waterGroup.name = 'CanalWaterSystem';
 
-  // Extend water plane out across [-245, +245] so high overviews never see abrupt ends
   const fullLength = 490;
   const canalWidth = STAGE_ANCHORS.canal.zMax - STAGE_ANCHORS.canal.zMin; // 18m
   const canalCenterZ = (STAGE_ANCHORS.canal.zMin + STAGE_ANCHORS.canal.zMax) * 0.5; // 53m
 
-  const rippleNormA = makeWaterNormalTexture(256, 0.0, 44, 2.8);
-  const rippleNormB = makeWaterNormalTexture(256, 2.7, 34, 2.2);
+  // Dual horizontally elongated wind-driven fBM normal layers (different seeds & spatial scales)
+  const rippleNormA = makeElongatedWaterNormalTexture(256, 13, 18, 2.6);
+  const rippleNormB = makeElongatedWaterNormalTexture(256, 79, 13, 2.0);
 
-  // Layer 1: Deep teal-green reflective rippling water (#3A6661, roughness 0.14, metalness 0.2)
+  // Layer 1: Calm cooled shallow/mid canal water (#2D5A57, roughness 0.21, subtle normalScale 0.22)
   const waterMat = new THREE.MeshStandardMaterial({
-    color: '#3A6661',
-    roughness: 0.14,
-    metalness: 0.2,
+    color: '#2D5A57',
+    roughness: 0.21,
+    metalness: 0.18,
     normalMap: rippleNormA,
-    normalScale: new THREE.Vector2(0.42, 0.42),
-    envMapIntensity: 1.45,
+    normalScale: new THREE.Vector2(0.2, 0.24),
+    envMapIntensity: 1.2,
   });
   waterMat.name = 'CanalWaterPrimary';
 
@@ -230,16 +269,16 @@ export function createCanalWater(scene, options = {}) {
   waterMesh.name = 'CanalWaterBase';
   waterGroup.add(waterMesh);
 
-  // Layer 2: Counter-scrolling specular sheen layer (#264744 deep tint + crisp sky/sun reflections)
+  // Layer 2: Offset slower-drifting deep canal reflection layer (#1E3F3E, subtle normalScale 0.18)
   const sheenMat = new THREE.MeshStandardMaterial({
-    color: '#264744',
-    roughness: 0.1,
-    metalness: 0.24,
+    color: '#1E3F3E',
+    roughness: 0.19,
+    metalness: 0.2,
     normalMap: rippleNormB,
-    normalScale: new THREE.Vector2(0.32, 0.32),
-    envMapIntensity: 1.6,
+    normalScale: new THREE.Vector2(0.16, 0.2),
+    envMapIntensity: 1.35,
     transparent: true,
-    opacity: 0.34,
+    opacity: 0.36,
     depthWrite: false,
   });
   sheenMat.name = 'CanalWaterSheenMat';
@@ -250,7 +289,7 @@ export function createCanalWater(scene, options = {}) {
   sheenMesh.name = 'CanalWaterSheen';
   waterGroup.add(sheenMesh);
 
-  // Layer 3: Shoreline foam, boat hull ripples & subtle afternoon sun-glint overlay (1 draw call)
+  // Layer 3: Subtle shoreline foam, boat hull ripples & live sun-glint overlay (1 draw call)
   const moorings = options.clearedMoorings ?? STAGE_ANCHORS.boatMoorings;
   const boatUniforms = [0, 1, 2].map((i) => {
     const b = moorings[i] ?? { x: -999, z: -999 };
@@ -274,9 +313,10 @@ export function createCanalWater(scene, options = {}) {
     uniforms: {
       uTime: { value: 0 },
       uSunDir: { value: (options.sunDirection ?? new THREE.Vector3(-78, 92, 68).normalize()).clone() },
-      uSunColor: { value: new THREE.Color('#FFF2D2') },
-      uFogColor: { value: new THREE.Color(options.fogColor ?? '#CAD2D0') },
-      uFogDensity: { value: options.fogDensity ?? 0.0016 },
+      uSunColor: { value: new THREE.Color('#FFF3D6') },
+      uFogColor: { value: new THREE.Color(options.fogColor ?? '#D3D9D5') },
+      uFogDensity: { value: options.fogDensity ?? 0.00155 },
+      uFoamTint: { value: new THREE.Color('#DCE6E2') },
       uBoats: { value: boatUniforms },
       uDocks: { value: dockUniforms },
     },
@@ -289,29 +329,36 @@ export function createCanalWater(scene, options = {}) {
   const foamGeo = new THREE.PlaneGeometry(270, canalWidth);
   const foamMesh = new THREE.Mesh(foamGeo, foamMat);
   foamMesh.rotation.x = -Math.PI / 2;
-  foamMesh.position.set(0, STAGE_ANCHORS.canal.waterY + 0.025, canalCenterZ);
+  foamMesh.position.set(0, STAGE_ANCHORS.canal.waterY + 0.024, canalCenterZ);
   foamMesh.name = 'CanalShorelineFoam';
   waterGroup.add(foamMesh);
 
   scene.add(waterGroup);
 
+  const _tmpFoamColor = new THREE.Color();
+  const _afternoonFoam = new THREE.Color('#DCE6E2');
+
   return {
     waterGroup,
     updateWater(elapsedTime) {
-      rippleNormA.offset.x = (elapsedTime * 0.024) % 1;
-      rippleNormA.offset.y = (elapsedTime * 0.009) % 1;
-      rippleNormB.offset.x = (-elapsedTime * 0.017) % 1;
-      rippleNormB.offset.y = (elapsedTime * 0.014) % 1;
+      // Gentle differential X drift along canal flow (calm shimmering motion)
+      rippleNormA.offset.x = (elapsedTime * 0.011) % 1;
+      rippleNormA.offset.y = (elapsedTime * 0.0022) % 1;
+      rippleNormB.offset.x = (elapsedTime * 0.0065 + 0.37) % 1;
+      rippleNormB.offset.y = (-elapsedTime * 0.0018 + 0.21) % 1;
       foamMat.uniforms.uTime.value = elapsedTime;
     },
     syncLighting(lighting) {
       if (!lighting) return;
       foamMat.uniforms.uSunDir.value.copy(lighting.sunDirection);
-      const cfg = lighting.presets[lighting.currentPreset];
-      if (cfg) {
-        foamMat.uniforms.uSunColor.value.set(cfg.sky.sunColor);
-        foamMat.uniforms.uFogColor.value.set(cfg.fog.color);
-        foamMat.uniforms.uFogDensity.value = cfg.fog.density;
+      const state = lighting.liveState;
+      if (state) {
+        foamMat.uniforms.uSunColor.value.copy(state.waterGlintColor);
+        foamMat.uniforms.uFogColor.value.copy(state.fogColor);
+        foamMat.uniforms.uFogDensity.value = state.fogDensity;
+        // Tint shoreline foam softly toward warm peach during sunset without washing out afternoon white
+        _tmpFoamColor.copy(_afternoonFoam).lerp(state.waterGlintColor, 0.26);
+        foamMat.uniforms.uFoamTint.value.copy(_tmpFoamColor);
       }
     },
     dispose() {

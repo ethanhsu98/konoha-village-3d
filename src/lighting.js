@@ -2,9 +2,8 @@ import * as THREE from 'three';
 
 /**
  * Modular Lighting & Atmosphere Preset Registry.
- * Stage 4A implements ONLY the `afternoon` preset; Stage 4B (`sunset`) and
- * Stage 4C (`night`) can register additional entries cleanly via registerLightingPreset()
- * or by extending LIGHTING_PRESETS without modifying Stage 4A logic.
+ * Stage 4B ships calibrated `afternoon` and golden-hour `sunset` presets while keeping
+ * registerLightingPreset() clean for Stage 4C (`night`).
  */
 export const LIGHTING_PRESETS = {
   afternoon: {
@@ -12,9 +11,9 @@ export const LIGHTING_PRESETS = {
     label: 'Afternoon',
     exposure: 1.08,
     sky: {
-      horizon: '#DCE0D8',
-      midSky: '#8FB2CF',
-      zenith: '#5D89B3',
+      horizon: '#E4E5DC',
+      midSky: '#A8C4D8',
+      zenith: '#6F9AC2',
       ground: '#8C775F',
       sunColor: '#FFF3D6',
       haloStrength: 0.44,
@@ -38,11 +37,50 @@ export const LIGHTING_PRESETS = {
       position: [76, 46, -54],
     },
     fog: {
-      color: '#CAD2D0',
-      density: 0.0016,
+      color: '#D3D9D5',
+      density: 0.00155,
     },
     envIntensity: 0.72,
+    waterGlintColor: '#FFF3D6',
     lanternEmissiveIntensity: 0.62,
+  },
+  sunset: {
+    id: 'sunset',
+    label: 'Sunset',
+    exposure: 1.05,
+    sky: {
+      horizon: '#F29A63',
+      midSky: '#C97E78',
+      zenith: '#45547A',
+      ground: '#6E463A',
+      sunColor: '#FFC078',
+      haloStrength: 0.72,
+      haloExponent: 9.5,
+      discExponent: 160.0,
+    },
+    sun: {
+      color: '#FF9E57',
+      intensity: 2.65,
+      position: [-118, 28, 52],
+      target: [0, 12, -8],
+    },
+    hemisphere: {
+      skyColor: '#6D7CA8',
+      groundColor: '#7D5242',
+      intensity: 0.65,
+    },
+    backFill: {
+      color: '#D99472',
+      intensity: 0.25,
+      position: [86, 36, 72],
+    },
+    fog: {
+      color: '#C98C78',
+      density: 0.0018,
+    },
+    envIntensity: 0.78,
+    waterGlintColor: '#FFB370',
+    lanternEmissiveIntensity: 1.55,
   },
 };
 
@@ -75,8 +113,8 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
     // Smooth atmospheric Rayleigh-like vertical sky gradient
     vec3 skyCol;
     if (elev >= 0.0) {
-      float midT = smoothstep(0.0, 0.36, elev);
-      float zenT = smoothstep(0.24, 0.92, elev);
+      float midT = smoothstep(0.0, 0.34, elev);
+      float zenT = smoothstep(0.22, 0.88, elev);
       skyCol = mix(uHorizonColor, uMidSkyColor, midT);
       skyCol = mix(skyCol, uZenithColor, zenT);
     } else {
@@ -84,9 +122,9 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
       skyCol = mix(uHorizonColor, uGroundColor, gndT);
     }
 
-    // Subtle soft Mie solar scattering halo + warm afternoon sun glow aligned with sun direction
+    // Soft Mie solar scattering halo + sun disc aligned with live sun direction
     float sunDot = max(dot(dir, normalize(uSunDir)), 0.0);
-    float broadGlow = pow(sunDot, 4.5) * (uHaloStrength * 0.36);
+    float broadGlow = pow(sunDot, 3.8) * (uHaloStrength * 0.42);
     float mieHalo = pow(sunDot, uHaloExponent) * uHaloStrength;
     float sunCore = pow(sunDot, uDiscExponent) * 0.55;
     float horizonFade = smoothstep(-0.08, 0.08, elev);
@@ -119,9 +157,8 @@ function createSkyShaderMaterial(skyCfg, sunDir) {
 }
 
 /**
- * Bakes a lightweight procedural sky/ground PMREM environment map once on init
- * (zero external HDR download, mobile-safe) so water, brass finials, and roof tiles
- * reflect natural sky tones cleanly.
+ * Bakes a lightweight procedural sky/ground PMREM environment map (zero external HDR download,
+ * mobile-safe). Results are cached per preset in createLightingSystem() for instant swaps.
  */
 function bakeProceduralEnvironment(renderer, skyCfg, sunDir) {
   const pmremGenerator = new THREE.PMREMGenerator(renderer);
@@ -142,16 +179,79 @@ function bakeProceduralEnvironment(renderer, skyCfg, sunDir) {
   return renderTarget;
 }
 
+function easeInOutCubic(t) {
+  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+}
+
+function createStateFromConfig(cfg) {
+  return {
+    exposure: cfg.exposure,
+    skyHorizon: new THREE.Color(cfg.sky.horizon),
+    skyMid: new THREE.Color(cfg.sky.midSky),
+    skyZenith: new THREE.Color(cfg.sky.zenith),
+    skyGround: new THREE.Color(cfg.sky.ground),
+    skySunColor: new THREE.Color(cfg.sky.sunColor),
+    haloStrength: cfg.sky.haloStrength,
+    haloExponent: cfg.sky.haloExponent,
+    discExponent: cfg.sky.discExponent,
+    sunColor: new THREE.Color(cfg.sun.color),
+    sunIntensity: cfg.sun.intensity,
+    sunPosition: new THREE.Vector3(...cfg.sun.position),
+    sunTarget: new THREE.Vector3(...cfg.sun.target),
+    hemiSky: new THREE.Color(cfg.hemisphere.skyColor),
+    hemiGround: new THREE.Color(cfg.hemisphere.groundColor),
+    hemiIntensity: cfg.hemisphere.intensity,
+    backFillColor: new THREE.Color(cfg.backFill.color),
+    backFillIntensity: cfg.backFill.intensity,
+    backFillPosition: new THREE.Vector3(...cfg.backFill.position),
+    fogColor: new THREE.Color(cfg.fog.color),
+    fogDensity: cfg.fog.density,
+    envIntensity: cfg.envIntensity,
+    waterGlintColor: new THREE.Color(cfg.waterGlintColor ?? cfg.sky.sunColor),
+    lanternEmissiveIntensity: cfg.lanternEmissiveIntensity,
+  };
+}
+
+function cloneState(s) {
+  return {
+    exposure: s.exposure,
+    skyHorizon: s.skyHorizon.clone(),
+    skyMid: s.skyMid.clone(),
+    skyZenith: s.skyZenith.clone(),
+    skyGround: s.skyGround.clone(),
+    skySunColor: s.skySunColor.clone(),
+    haloStrength: s.haloStrength,
+    haloExponent: s.haloExponent,
+    discExponent: s.discExponent,
+    sunColor: s.sunColor.clone(),
+    sunIntensity: s.sunIntensity,
+    sunPosition: s.sunPosition.clone(),
+    sunTarget: s.sunTarget.clone(),
+    hemiSky: s.hemiSky.clone(),
+    hemiGround: s.hemiGround.clone(),
+    hemiIntensity: s.hemiIntensity,
+    backFillColor: s.backFillColor.clone(),
+    backFillIntensity: s.backFillIntensity,
+    backFillPosition: s.backFillPosition.clone(),
+    fogColor: s.fogColor.clone(),
+    fogDensity: s.fogDensity,
+    envIntensity: s.envIntensity,
+    waterGlintColor: s.waterGlintColor.clone(),
+    lanternEmissiveIntensity: s.lanternEmissiveIntensity,
+  };
+}
+
 /**
- * Extension hook for Stage 4B (sunset) and Stage 4C (night) to register new presets.
+ * Extension hook for Stage 4C (night) or custom lighting presets.
  */
 export function registerLightingPreset(id, config) {
   LIGHTING_PRESETS[id] = { id, ...config };
 }
 
 /**
- * Creates and attaches the modular Stage 4A afternoon lighting rig, procedural sky shader dome,
- * PMREM sky environment reflections, and aerial perspective fog.
+ * Creates and attaches the modular Stage 4B lighting rig (`afternoon` & golden-hour `sunset`),
+ * procedural sky shader dome, cached per-preset PMREM sky reflections, aerial perspective fog,
+ * and smooth ~0.6s cross-fade transitions.
  *
  * @param {THREE.Scene} scene
  * @param {THREE.WebGLRenderer} renderer
@@ -165,30 +265,33 @@ export function createLightingSystem(scene, renderer, options = {}) {
 
   // 1. Procedural sky dome (ShaderMaterial on large BackSide sphere)
   const initialCfg = LIGHTING_PRESETS[initialId] ?? LIGHTING_PRESETS.afternoon;
-  sunDirection.set(...initialCfg.sun.position).normalize();
+  sunDirection
+    .set(...initialCfg.sun.position)
+    .sub(new THREE.Vector3(...initialCfg.sun.target))
+    .normalize();
   const skyGeo = new THREE.SphereGeometry(780, 32, 20);
   const skyMat = createSkyShaderMaterial(initialCfg.sky, sunDirection);
   const skyDome = new THREE.Mesh(skyGeo, skyMat);
   skyDome.name = 'ProceduralSkyDome';
   scene.add(skyDome);
 
-  // 2. Warm late-afternoon key DirectionalLight with tightly fitted shadow frustum
+  // 2. Key DirectionalLight with widened shadow frustum for crisp long golden-hour sunset shadows
   const sunLight = new THREE.DirectionalLight(initialCfg.sun.color, initialCfg.sun.intensity);
   sunLight.name = 'SunKeyLight';
   sunLight.castShadow = true;
-  sunLight.shadow.camera.near = 20;
-  sunLight.shadow.camera.far = 320;
-  sunLight.shadow.camera.left = -138;
-  sunLight.shadow.camera.right = 138;
-  sunLight.shadow.camera.top = 112;
-  sunLight.shadow.camera.bottom = -96;
-  sunLight.shadow.bias = -0.0004;
-  sunLight.shadow.normalBias = 0.04;
+  sunLight.shadow.camera.near = 18;
+  sunLight.shadow.camera.far = 360;
+  sunLight.shadow.camera.left = -158;
+  sunLight.shadow.camera.right = 158;
+  sunLight.shadow.camera.top = 120;
+  sunLight.shadow.camera.bottom = -108;
+  sunLight.shadow.bias = -0.00045;
+  sunLight.shadow.normalBias = 0.045;
   sunLight.shadow.radius = 2.0;
   scene.add(sunLight);
   scene.add(sunLight.target);
 
-  // 3. Balanced HemisphereLight + subtle cool back/side fill (no shadows)
+  // 3. Hemisphere fill + subtle directional bounce/back fill (no shadows)
   const hemiLight = new THREE.HemisphereLight(
     initialCfg.hemisphere.skyColor,
     initialCfg.hemisphere.groundColor,
@@ -201,68 +304,167 @@ export function createLightingSystem(scene, renderer, options = {}) {
     initialCfg.backFill.color,
     initialCfg.backFill.intensity
   );
-  backFillLight.name = 'CoolBackFillLight';
+  backFillLight.name = 'SecondaryBounceFillLight';
   backFillLight.castShadow = false;
   scene.add(backFillLight);
 
+  const sceneBgColor = new THREE.Color(initialCfg.fog.color);
+  const sceneFog = new THREE.FogExp2(initialCfg.fog.color, initialCfg.fog.density);
+  scene.background = sceneBgColor;
+  scene.fog = sceneFog;
+
   let currentPreset = initialId;
-  let envRenderTarget = null;
   let currentShadowSize = 0;
+  const envCache = new Map();
+  const liveState = createStateFromConfig(initialCfg);
+  let transition = null;
 
-  function applyPreset(presetId) {
+  function getOrBakeEnvironment(presetId) {
+    if (envCache.has(presetId)) {
+      return envCache.get(presetId);
+    }
     const cfg = LIGHTING_PRESETS[presetId];
-    if (!cfg) return;
-    currentPreset = presetId;
+    const dir = new THREE.Vector3(...cfg.sun.position)
+      .sub(new THREE.Vector3(...cfg.sun.target))
+      .normalize();
+    const rt = bakeProceduralEnvironment(renderer, cfg.sky, dir);
+    envCache.set(presetId, rt);
+    return rt;
+  }
 
-    renderer.toneMappingExposure = cfg.exposure;
+  function applyLiveStateToScene() {
+    renderer.toneMappingExposure = liveState.exposure;
 
-    // Update Sun key light & normalized sun direction
-    sunLight.color.set(cfg.sun.color);
-    sunLight.intensity = cfg.sun.intensity;
-    sunLight.position.set(...cfg.sun.position);
-    sunLight.target.position.set(...cfg.sun.target);
+    sunLight.color.copy(liveState.sunColor);
+    sunLight.intensity = liveState.sunIntensity;
+    sunLight.position.copy(liveState.sunPosition);
+    sunLight.target.position.copy(liveState.sunTarget);
     sunLight.target.updateMatrixWorld();
     sunDirection.copy(sunLight.position).sub(sunLight.target.position).normalize();
 
-    // Update Hemisphere & Cool Back/Side Fill lights
-    hemiLight.color.set(cfg.hemisphere.skyColor);
-    hemiLight.groundColor.set(cfg.hemisphere.groundColor);
-    hemiLight.intensity = cfg.hemisphere.intensity;
+    hemiLight.color.copy(liveState.hemiSky);
+    hemiLight.groundColor.copy(liveState.hemiGround);
+    hemiLight.intensity = liveState.hemiIntensity;
 
-    backFillLight.color.set(cfg.backFill.color);
-    backFillLight.intensity = cfg.backFill.intensity;
-    backFillLight.position.set(...cfg.backFill.position);
+    backFillLight.color.copy(liveState.backFillColor);
+    backFillLight.intensity = liveState.backFillIntensity;
+    backFillLight.position.copy(liveState.backFillPosition);
 
-    // Update Procedural Sky Shader uniforms
-    skyMat.uniforms.uHorizonColor.value.set(cfg.sky.horizon);
-    skyMat.uniforms.uMidSkyColor.value.set(cfg.sky.midSky);
-    skyMat.uniforms.uZenithColor.value.set(cfg.sky.zenith);
-    skyMat.uniforms.uGroundColor.value.set(cfg.sky.ground);
+    skyMat.uniforms.uHorizonColor.value.copy(liveState.skyHorizon);
+    skyMat.uniforms.uMidSkyColor.value.copy(liveState.skyMid);
+    skyMat.uniforms.uZenithColor.value.copy(liveState.skyZenith);
+    skyMat.uniforms.uGroundColor.value.copy(liveState.skyGround);
     skyMat.uniforms.uSunDir.value.copy(sunDirection);
-    skyMat.uniforms.uSunColor.value.set(cfg.sky.sunColor);
-    skyMat.uniforms.uHaloStrength.value = cfg.sky.haloStrength;
-    skyMat.uniforms.uHaloExponent.value = cfg.sky.haloExponent;
-    skyMat.uniforms.uDiscExponent.value = cfg.sky.discExponent;
+    skyMat.uniforms.uSunColor.value.copy(liveState.skySunColor);
+    skyMat.uniforms.uHaloStrength.value = liveState.haloStrength;
+    skyMat.uniforms.uHaloExponent.value = liveState.haloExponent;
+    skyMat.uniforms.uDiscExponent.value = liveState.discExponent;
 
-    // Update Aerial Perspective Fog & Background
-    scene.background = new THREE.Color(cfg.fog.color);
-    scene.fog = new THREE.FogExp2(cfg.fog.color, cfg.fog.density);
+    sceneBgColor.copy(liveState.fogColor);
+    sceneFog.color.copy(liveState.fogColor);
+    sceneFog.density = liveState.fogDensity;
 
-    // Bake lightweight PMREM environment reflections once per preset
-    if (envRenderTarget) {
-      envRenderTarget.dispose();
-      envRenderTarget = null;
-    }
-    envRenderTarget = bakeProceduralEnvironment(renderer, cfg.sky, sunDirection);
-    scene.environment = envRenderTarget.texture;
-    scene.environmentIntensity = cfg.envIntensity;
+    scene.environmentIntensity = liveState.envIntensity;
 
-    // Optional hook for lantern emissive scaling (ready for Stage 4B/4C sunset & night)
     for (const mat of lanternMaterials) {
       if (mat && mat.userData?.nightLantern) {
-        mat.emissiveIntensity = cfg.lanternEmissiveIntensity;
+        mat.emissiveIntensity = liveState.lanternEmissiveIntensity;
       }
     }
+  }
+
+  /**
+   * Switches to `presetId`, either immediately (`duration <= 0`) or via a smooth
+   * cubic ease-in-out cross-fade (default 600ms). Cached PMREM environment swaps cleanly
+   * without frame stutter.
+   *
+   * @param {string} presetId
+   * @param {{ duration?: number }} [opts]
+   */
+  function applyPreset(presetId, opts = {}) {
+    const cfg = LIGHTING_PRESETS[presetId];
+    if (!cfg) return;
+
+    const duration = opts.duration ?? 0;
+    currentPreset = presetId;
+
+    const targetEnv = getOrBakeEnvironment(presetId);
+
+    if (duration <= 0) {
+      transition = null;
+      const targetState = createStateFromConfig(cfg);
+      Object.assign(liveState, targetState);
+      scene.environment = targetEnv.texture;
+      applyLiveStateToScene();
+      return;
+    }
+
+    transition = {
+      startTime: performance.now(),
+      duration,
+      from: cloneState(liveState),
+      to: createStateFromConfig(cfg),
+      targetEnv,
+      envSwapped: false,
+    };
+  }
+
+  /**
+   * Advances any active lighting cross-fade. Returns true while transitioning so
+   * dependent systems (such as canal water glint/fog uniforms) stay smoothly synced.
+   */
+  function update(now) {
+    if (!transition) return false;
+
+    const rawT = THREE.MathUtils.clamp((now - transition.startTime) / transition.duration, 0, 1);
+    const t = easeInOutCubic(rawT);
+    const { from, to } = transition;
+
+    liveState.exposure = THREE.MathUtils.lerp(from.exposure, to.exposure, t);
+    liveState.skyHorizon.copy(from.skyHorizon).lerp(to.skyHorizon, t);
+    liveState.skyMid.copy(from.skyMid).lerp(to.skyMid, t);
+    liveState.skyZenith.copy(from.skyZenith).lerp(to.skyZenith, t);
+    liveState.skyGround.copy(from.skyGround).lerp(to.skyGround, t);
+    liveState.skySunColor.copy(from.skySunColor).lerp(to.skySunColor, t);
+    liveState.haloStrength = THREE.MathUtils.lerp(from.haloStrength, to.haloStrength, t);
+    liveState.haloExponent = THREE.MathUtils.lerp(from.haloExponent, to.haloExponent, t);
+    liveState.discExponent = THREE.MathUtils.lerp(from.discExponent, to.discExponent, t);
+
+    liveState.sunColor.copy(from.sunColor).lerp(to.sunColor, t);
+    liveState.sunIntensity = THREE.MathUtils.lerp(from.sunIntensity, to.sunIntensity, t);
+    liveState.sunPosition.lerpVectors(from.sunPosition, to.sunPosition, t);
+    liveState.sunTarget.lerpVectors(from.sunTarget, to.sunTarget, t);
+
+    liveState.hemiSky.copy(from.hemiSky).lerp(to.hemiSky, t);
+    liveState.hemiGround.copy(from.hemiGround).lerp(to.hemiGround, t);
+    liveState.hemiIntensity = THREE.MathUtils.lerp(from.hemiIntensity, to.hemiIntensity, t);
+
+    liveState.backFillColor.copy(from.backFillColor).lerp(to.backFillColor, t);
+    liveState.backFillIntensity = THREE.MathUtils.lerp(from.backFillIntensity, to.backFillIntensity, t);
+    liveState.backFillPosition.lerpVectors(from.backFillPosition, to.backFillPosition, t);
+
+    liveState.fogColor.copy(from.fogColor).lerp(to.fogColor, t);
+    liveState.fogDensity = THREE.MathUtils.lerp(from.fogDensity, to.fogDensity, t);
+    liveState.envIntensity = THREE.MathUtils.lerp(from.envIntensity, to.envIntensity, t);
+    liveState.waterGlintColor.copy(from.waterGlintColor).lerp(to.waterGlintColor, t);
+    liveState.lanternEmissiveIntensity = THREE.MathUtils.lerp(
+      from.lanternEmissiveIntensity,
+      to.lanternEmissiveIntensity,
+      t
+    );
+
+    if (!transition.envSwapped && t >= 0.35) {
+      scene.environment = transition.targetEnv.texture;
+      transition.envSwapped = true;
+    }
+
+    applyLiveStateToScene();
+
+    if (rawT >= 1) {
+      scene.environment = transition.targetEnv.texture;
+      transition = null;
+    }
+    return true;
   }
 
   function setShadowMapSize(size) {
@@ -278,36 +480,37 @@ export function createLightingSystem(scene, renderer, options = {}) {
   function registerLanternMaterial(mat) {
     if (mat && !lanternMaterials.includes(mat)) {
       lanternMaterials.push(mat);
-      const cfg = LIGHTING_PRESETS[currentPreset];
-      if (cfg && mat.userData?.nightLantern) {
-        mat.emissiveIntensity = cfg.lanternEmissiveIntensity;
+      if (mat.userData?.nightLantern) {
+        mat.emissiveIntensity = liveState.lanternEmissiveIntensity;
       }
     }
   }
 
   function dispose() {
-    if (envRenderTarget) {
-      envRenderTarget.dispose();
-      envRenderTarget = null;
+    for (const rt of envCache.values()) {
+      rt.dispose();
     }
+    envCache.clear();
     skyGeo.dispose();
     skyMat.dispose();
   }
 
-  // Apply initial afternoon preset immediately
-  applyPreset(initialId);
+  // Apply initial preset immediately & pre-cache PMREM
+  applyPreset(initialId, { duration: 0 });
 
   return {
     presets: LIGHTING_PRESETS,
     get currentPreset() {
       return currentPreset;
     },
+    liveState,
     sunLight,
     hemiLight,
     backFillLight,
     sunDirection,
     skyDome,
     applyPreset,
+    update,
     setShadowMapSize,
     registerLanternMaterial,
     dispose,

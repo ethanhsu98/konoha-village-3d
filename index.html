@@ -6,9 +6,6 @@
   <meta name="description" content="Stage 1 macro blocking and modular architecture for a photorealistic 3D Konoha-inspired village scene built with Three.js r170 vanilla ES modules.">
   <title>Konoha Village — Stage 1 Macro Blocking &amp; Architecture</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='30' fill='%23B8362A' stroke='%23F0EBE1' stroke-width='4'/%3E%3Ctext x='32' y='43' font-size='34' font-family='serif' font-weight='700' text-anchor='middle' fill='%231A1615'%3E%E7%81%AB%3C/text%3E%3C/svg%3E">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
   <script type="importmap">
     {
       "imports": {
@@ -271,6 +268,10 @@
       border: 1px solid rgba(236, 231, 223, 0.08);
     }
 
+    .segmented.segmented-2 {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
     .segmented .hud-btn {
       border: none;
       background: transparent;
@@ -465,8 +466,8 @@
 
     <div id="hud-panel" role="region" aria-label="Stage 1 Scene Controls">
       <div class="hud-header">
-        <h1>Konoha · Stage 4A</h1>
-        <span>Afternoon</span>
+        <h1>Konoha · Stage 4B</h1>
+        <span id="stage-lighting-badge">Afternoon</span>
       </div>
 
       <section class="control-group" aria-label="Camera Presets">
@@ -476,6 +477,14 @@
           <button id="preset-bridge-street" class="hud-btn" type="button" data-preset="bridgeStreet">Bridge Street</button>
           <button id="preset-canal-boat" class="hud-btn" type="button" data-preset="canalBoat">Canal Boat</button>
           <button id="preset-cliff-closeup" class="hud-btn" type="button" data-preset="cliffCloseup">Cliff Close-up</button>
+        </div>
+      </section>
+
+      <section class="control-group" aria-label="Lighting Preset">
+        <span class="control-label">Lighting</span>
+        <div class="segmented segmented-2" role="group" aria-label="Lighting Preset Selector">
+          <button id="lighting-afternoon" class="hud-btn is-active" type="button" data-lighting="afternoon">Afternoon</button>
+          <button id="lighting-sunset" class="hud-btn" type="button" data-lighting="sunset">Sunset</button>
         </div>
       </section>
 
@@ -549,8 +558,10 @@
       window.__konohaReportError = showError;
 
       window.addEventListener('error', (event) => {
-        if (event.target && event.target.tagName === 'SCRIPT') {
-          showError('module', `Failed to load script: ${event.target.src || 'inline module'}`);
+        if (event.target && event.target !== window) {
+          if (event.target.tagName === 'SCRIPT') {
+            showError('module', `Failed to load script: ${event.target.src || 'inline module'}`);
+          }
           return;
         }
         const loc = event.filename ? ` (${event.filename}:${event.lineno || 0}:${event.colno || 0})` : '';
