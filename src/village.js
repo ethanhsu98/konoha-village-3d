@@ -998,10 +998,10 @@ export function createVillage(scene) {
     bannerNavy: new THREE.MeshStandardMaterial({ color: '#25394D', roughness: 0.88 }),
     bannerGold: new THREE.MeshStandardMaterial({ color: '#C39448', roughness: 0.86 }),
     roofs: {
-      teal: createPBRMaterial('roof_tiles', ROOF_SPECS.teal),
+      teal: createPBRMaterial('factory_wall', ROOF_SPECS.teal),
       terracotta: createPBRMaterial('roof_tiles', ROOF_SPECS.terracotta),
       charcoal: createPBRMaterial('roof_tiles', ROOF_SPECS.charcoal),
-      ochre: createPBRMaterial('roof_tiles', ROOF_SPECS.ochre),
+      ochre: createPBRMaterial('dark_planks', ROOF_SPECS.ochre),
     },
   };
   mats.wallA.name = 'VillageStuccoA';

@@ -124,10 +124,11 @@ export function createHokageTower(scene) {
   });
   stoneMat.name = 'TowerStone';
 
-  const crimsonMat = createPBRMaterial('factory_wall', {
+  const crimsonMat = createPBRMaterial('dark_planks', {
     color: '#7D2E28',
     roughness: 0.68,
     metalness: 0.05,
+    repeat: [6, 2],
   });
   crimsonMat.name = 'TowerCrimson';
 
@@ -142,6 +143,7 @@ export function createHokageTower(scene) {
     color: '#A85538',
     roughness: 0.78,
     metalness: 0.05,
+    repeat: [5, 2],
   });
   roofMat.name = 'TowerTerracottaRoof';
 

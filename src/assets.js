@@ -1,58 +1,139 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import {
+  configureProceduralTextures,
+  disposeProceduralTextures,
+  getProceduralTextureSet,
+} from './proceduralTextures.js';
 
 const gltfLoader = new GLTFLoader();
 
 /**
- * Stage 4 Poly Haven 1K JPG drop-in texture slot manifest.
- * Place optional textures under `./assets/textures/<slotName>/`:
- *   - diff.jpg   (albedo / diffuse, sRGB)
- *   - nor_gl.jpg (OpenGL normal map, linear)
- *   - arm.jpg    (packed R=AO, G=Roughness, B=Metalness, linear)
- *
- * Stage 2A uses calibrated PBR fallback values with ZERO network fetches so no 404s occur.
+ * Stage 4 PBR texture slot manifest.
+ * Stage 4A binds seamless procedural PBR maps (map, normalMap, roughnessMap) automatically
+ * with ZERO network requests. Dropping Poly Haven 1K JPGs under `./assets/textures/<slotName>/`
+ * (`diff.jpg`, `nor_gl.jpg`, `arm.jpg`) overrides procedural maps via hydratePBRMaterial().
  */
 export const PBR_SLOTS = Object.freeze({
   rock_06: {
     basePath: './assets/textures/rock_06/',
     files: { diff: 'diff.jpg', nor_gl: 'nor_gl.jpg', arm: 'arm.jpg' },
-    defaultRepeat: [6, 3],
+    defaultRepeat: [8, 4],
+    normalScale: 0.72,
     aoMapIntensity: 0.85,
   },
   roof_tiles: {
     basePath: './assets/textures/roof_tiles/',
     files: { diff: 'diff.jpg', nor_gl: 'nor_gl.jpg', arm: 'arm.jpg' },
-    defaultRepeat: [4, 2],
+    defaultRepeat: [2, 2],
+    normalScale: 0.8,
     aoMapIntensity: 0.75,
   },
   factory_wall: {
     basePath: './assets/textures/factory_wall/',
     files: { diff: 'diff.jpg', nor_gl: 'nor_gl.jpg', arm: 'arm.jpg' },
-    defaultRepeat: [3, 2],
+    defaultRepeat: [2, 2],
+    normalScale: 0.75,
     aoMapIntensity: 0.7,
   },
   dark_planks: {
     basePath: './assets/textures/dark_planks/',
     files: { diff: 'diff.jpg', nor_gl: 'nor_gl.jpg', arm: 'arm.jpg' },
-    defaultRepeat: [3, 3],
+    defaultRepeat: [2, 2],
+    normalScale: 0.65,
     aoMapIntensity: 0.75,
   },
   white_stucco: {
     basePath: './assets/textures/white_stucco/',
     files: { diff: 'diff.jpg', nor_gl: 'nor_gl.jpg', arm: 'arm.jpg' },
-    defaultRepeat: [3, 2],
+    defaultRepeat: [2, 2],
+    normalScale: 0.45,
     aoMapIntensity: 0.65,
   },
   cobblestone_01: {
     basePath: './assets/textures/cobblestone_01/',
     files: { diff: 'diff.jpg', nor_gl: 'nor_gl.jpg', arm: 'arm.jpg' },
     defaultRepeat: [1, 1],
+    normalScale: 0.85,
     aoMapIntensity: 0.8,
+  },
+  ground_soil: {
+    basePath: './assets/textures/ground_soil/',
+    files: { diff: 'diff.jpg', nor_gl: 'nor_gl.jpg', arm: 'arm.jpg' },
+    defaultRepeat: [14, 10],
+    normalScale: 0.6,
+    aoMapIntensity: 0.7,
   },
 });
 
 const pbrMaterialRegistry = [];
+let activeProceduralRes = 512;
+let activeMaxAniso = 4;
+
+function bindProceduralSetToMaterial(material, resolution, maxAniso) {
+  const info = material?.userData?.pbrSlot;
+  if (!info || info.hydrated || !PBR_SLOTS[info.slotName]) return;
+
+  // Dispose any previously cloned texture wrappers owned solely by this material
+  if (info.ownedProceduralClones && info.ownedProceduralClones.length > 0) {
+    for (const tex of info.ownedProceduralClones) tex.dispose();
+    info.ownedProceduralClones.length = 0;
+  }
+
+  const baseSet = getProceduralTextureSet(info.slotName, resolution, maxAniso);
+  const [repX, repY] = info.repeat;
+  const needsCustomRepeat = repX !== 1 || repY !== 1;
+  const owned = [];
+
+  const wrapTex = (src) => {
+    if (!needsCustomRepeat) return src;
+    const clone = src.clone();
+    clone.repeat.set(repX, repY);
+    clone.needsUpdate = true;
+    owned.push(clone);
+    return clone;
+  };
+
+  if (!info.hasCustomAlbedoMap) {
+    material.map = wrapTex(baseSet.map);
+  }
+  if (!info.hasCustomNormalMap) {
+    material.normalMap = wrapTex(baseSet.normalMap);
+    const ns = info.normalScale ?? 0.65;
+    material.normalScale.set(ns, ns);
+  }
+  if (!info.hasCustomRoughnessMap) {
+    material.roughnessMap = wrapTex(baseSet.roughnessMap);
+  }
+
+  info.ownedProceduralClones = owned;
+  info.proceduralResolution = resolution;
+  material.needsUpdate = true;
+}
+
+/**
+ * Sets global procedural PBR texture resolution (256 on Low quality, 512 on Medium/High),
+ * updates all registered non-hydrated PBR materials, and disposes unused texture resolutions.
+ *
+ * @param {number} resolution
+ * @param {number} [maxAnisotropy]
+ */
+export function setProceduralTextureResolution(resolution, maxAnisotropy = activeMaxAniso) {
+  const res = resolution <= 256 ? 256 : 512;
+  const aniso = Math.min(4, Math.max(1, maxAnisotropy || 4));
+  const changed = res !== activeProceduralRes || aniso !== activeMaxAniso;
+  activeProceduralRes = res;
+  activeMaxAniso = aniso;
+  configureProceduralTextures(res, aniso);
+
+  if (!changed) return;
+
+  for (const mat of pbrMaterialRegistry) {
+    bindProceduralSetToMaterial(mat, res, aniso);
+  }
+  disposeProceduralTextures(res);
+}
 
 /**
  * Optionally loads a texture from a URL without throwing or spamming console errors
@@ -117,16 +198,16 @@ export async function loadGLBOptional(url) {
 }
 
 /**
- * Creates a MeshStandardMaterial configured with clean fallback PBR parameters now
- * (issuing ZERO network fetches when external textures are absent) while tagging
- * it for Stage 4 Poly Haven 1K JPG drop-in hydration (`diff`, `nor_gl`, `arm`).
+ * Creates a MeshStandardMaterial backed by Stage 4A procedural PBR maps (`map`, `normalMap`,
+ * `roughnessMap`) with ZERO network fetches, while remaining ready for Poly Haven 1K JPG
+ * drop-in hydration (`diff.jpg`, `nor_gl.jpg`, `arm.jpg`) in `./assets/textures/<slotName>/`.
  *
  * @param {keyof typeof PBR_SLOTS | string} slotName
- * @param {THREE.MeshStandardMaterialParameters & { repeat?: [number, number], aoMapIntensity?: number }} [fallbackParams]
+ * @param {THREE.MeshStandardMaterialParameters & { repeat?: [number, number], normalScale?: number, aoMapIntensity?: number }} [fallbackParams]
  * @returns {THREE.MeshStandardMaterial}
  */
 export function createPBRMaterial(slotName, fallbackParams = {}) {
-  const { repeat, ...matParams } = fallbackParams;
+  const { repeat, normalScale, ...matParams } = fallbackParams;
   const slotSpec = PBR_SLOTS[slotName] ?? null;
 
   const material = new THREE.MeshStandardMaterial({
@@ -146,18 +227,28 @@ export function createPBRMaterial(slotName, fallbackParams = {}) {
     basePath: slotSpec ? slotSpec.basePath : `./assets/textures/${slotName}/`,
     files: slotSpec ? slotSpec.files : { diff: 'diff.jpg', nor_gl: 'nor_gl.jpg', arm: 'arm.jpg' },
     repeat: repeat ?? (slotSpec ? slotSpec.defaultRepeat : [1, 1]),
+    normalScale: normalScale ?? (slotSpec ? slotSpec.normalScale : 0.65),
     aoMapIntensity: material.aoMapIntensity,
+    hasCustomAlbedoMap: Boolean(matParams.map),
+    hasCustomNormalMap: Boolean(matParams.normalMap),
+    hasCustomRoughnessMap: Boolean(matParams.roughnessMap),
+    ownedProceduralClones: [],
+    proceduralResolution: 0,
     hydrated: false,
   };
+
+  if (slotSpec) {
+    bindProceduralSetToMaterial(material, activeProceduralRes, activeMaxAniso);
+  }
 
   pbrMaterialRegistry.push(material);
   return material;
 }
 
 /**
- * Stage 4 opt-in helper: hydrates a registered PBR material from `./assets/textures/<slotName>/`
- * once Poly Haven 1K JPGs (`diff.jpg`, `nor_gl.jpg`, `arm.jpg`) are added to the repo.
- * Binds packed ARM texture to aoMap (channel 1 / uv1, falling back to channel 0), roughnessMap, and metalnessMap.
+ * Optional Stage 4 external texture hydrator: overrides procedural maps from
+ * `./assets/textures/<slotName>/` (`diff.jpg`, `nor_gl.jpg`, `arm.jpg`) if present,
+ * cleanly disposing replaced procedural wrapper textures without 404 noise.
  *
  * @param {THREE.MeshStandardMaterial} material
  * @param {{ aoChannel?: number }} [options]
@@ -187,6 +278,12 @@ export async function hydratePBRMaterial(material, options = {}) {
   ]);
 
   let applied = false;
+  if (diffTex || norTex || armTex) {
+    if (info.ownedProceduralClones?.length) {
+      for (const tex of info.ownedProceduralClones) tex.dispose();
+      info.ownedProceduralClones.length = 0;
+    }
+  }
   if (diffTex) {
     material.map = diffTex;
     applied = true;
@@ -196,7 +293,6 @@ export async function hydratePBRMaterial(material, options = {}) {
     applied = true;
   }
   if (armTex) {
-    // Channel 1 uses uv1 (populated by ensureUV1 / mergeMaterialBuckets); override via options.aoChannel = 0 if needed
     armTex.channel = options.aoChannel ?? 1;
     material.aoMap = armTex;
     material.aoMapIntensity = info.aoMapIntensity;

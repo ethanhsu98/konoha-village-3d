@@ -8,7 +8,13 @@ import {
   hydratePBRMaterial,
   loadGLBOptional,
   loadTextureOptional,
+  setProceduralTextureResolution,
 } from './assets.js';
+import {
+  LIGHTING_PRESETS,
+  createLightingSystem,
+  registerLightingPreset,
+} from './lighting.js';
 import {
   STAGE_ANCHORS,
   createTerrain,
@@ -18,11 +24,12 @@ import {
 import { createPlaceholders, replaceHokageRock } from './placeholders.js';
 import { createHokageTower } from './hokageTower.js';
 import { createBridgesAndWaterfront } from './bridge.js';
+import { createCanalWater } from './water.js';
 import { createCliffStructures } from './cliffStructures.js';
 import { createVillage } from './village.js';
 
 // ---------------------------------------------------------------------------
-// Configuration constants
+// Configuration constants (Camera presets preserved verbatim from Stage 3)
 // ---------------------------------------------------------------------------
 
 const BASE_MIN_POLAR = 0.15;
@@ -30,8 +37,6 @@ const BASE_MAX_POLAR = 1.48;
 const BASE_FOV = 42;
 const PRESET_LERP_MS = 900; // 0.9s smooth camera transitions
 
-// Recentered Hero Aerial anchors the arched vermilion bridge in lower-center foreground,
-// leading straight up the main avenue to Hokage Tower and centered SLOT 3.
 const CAMERA_PRESETS = {
   heroAerial: {
     position: new THREE.Vector3(0, 34, 118),
@@ -60,13 +65,13 @@ const CAMERA_PRESETS = {
 };
 
 const QUALITY_PRESETS = {
-  low: { dpr: 1.0, shadowSize: 1024 },
-  medium: { dpr: 1.5, shadowSize: 2048 },
-  high: { dpr: 2.0, shadowSize: 2048 },
+  low: { dpr: 1.0, shadowSize: 1024, texRes: 256 },
+  medium: { dpr: 1.5, shadowSize: 2048, texRes: 512 },
+  high: { dpr: 2.0, shadowSize: 2048, texRes: 512 },
 };
 
 // ---------------------------------------------------------------------------
-// Scene, renderer, calibrated atmosphere & lighting
+// Renderer, Scene & Stage 4A Modular Afternoon Lighting Rig
 // ---------------------------------------------------------------------------
 
 const canvas = document.getElementById('scene-canvas');
@@ -77,80 +82,22 @@ const renderer = new THREE.WebGLRenderer({
   powerPreference: 'high-performance',
 });
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.1;
+renderer.toneMappingExposure = LIGHTING_PRESETS.afternoon.exposure;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.setSize(window.innerWidth, window.innerHeight, false);
 
+const maxAnisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
+const initialQualityKey = window.innerWidth < 768 ? 'medium' : 'high';
+// Pre-configure procedural PBR texture resolution before world modules generate materials
+setProceduralTextureResolution(QUALITY_PRESETS[initialQualityKey].texRes, maxAnisotropy);
+
 const scene = new THREE.Scene();
-scene.background = new THREE.Color('#C9D0CC');
-scene.fog = new THREE.FogExp2(0xC9D0CC, 0.0018);
 
-// Pale sky gradient dome seamlessly meeting FogExp2 (#C9D0CC) at the horizon
-function createSkyDome() {
-  const skyGeo = new THREE.SphereGeometry(560, 32, 20);
-  const posAttr = skyGeo.attributes.position;
-  const colors = new Float32Array(posAttr.count * 3);
-
-  const cHorizon = new THREE.Color('#C9D0CC');
-  const cMid = new THREE.Color('#DDE3E0');
-  const cZenith = new THREE.Color('#9DB7CC');
-  const tmp = new THREE.Color();
-
-  for (let i = 0; i < posAttr.count; i++) {
-    const y = posAttr.getY(i);
-    const t = THREE.MathUtils.clamp(y / 390, 0, 1);
-    if (t < 0.24) {
-      tmp.copy(cHorizon).lerp(cMid, t / 0.24);
-    } else {
-      tmp.copy(cMid).lerp(cZenith, Math.pow((t - 0.24) / 0.76, 0.85));
-    }
-    colors[i * 3] = tmp.r;
-    colors[i * 3 + 1] = tmp.g;
-    colors[i * 3 + 2] = tmp.b;
-  }
-
-  skyGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-  const skyMat = new THREE.MeshBasicMaterial({
-    vertexColors: true,
-    side: THREE.BackSide,
-    fog: false,
-    depthWrite: false,
-  });
-
-  const dome = new THREE.Mesh(skyGeo, skyMat);
-  dome.name = 'SkyDome';
-  return dome;
-}
-
-scene.add(createSkyDome());
-
-// Calibrated Stage 2A lighting: warm late-afternoon sun from upper-left + cool-sky hemisphere fill
-const sunLight = new THREE.DirectionalLight(0xFFE3B8, 2.6);
-sunLight.position.set(-82, 92, 62);
-sunLight.target.position.set(0, 12, -8);
-sunLight.castShadow = true;
-sunLight.shadow.camera.near = 20;
-sunLight.shadow.camera.far = 330;
-sunLight.shadow.camera.left = -145;
-sunLight.shadow.camera.right = 145;
-sunLight.shadow.camera.top = 120;
-sunLight.shadow.camera.bottom = -100;
-sunLight.shadow.bias = -0.0004;
-sunLight.shadow.normalBias = 0.035;
-sunLight.shadow.radius = 2.2;
-scene.add(sunLight);
-scene.add(sunLight.target);
-
-const hemiLight = new THREE.HemisphereLight(0xB9CFE0, 0x8C775F, 0.8);
-scene.add(hemiLight);
-
-// Subtle bounce fill so deep rock crevices & east-facing eaves remain readable
-const fillLight = new THREE.DirectionalLight(0xC8D8E6, 0.26);
-fillLight.position.set(65, 42, 80);
-fillLight.castShadow = false;
-scene.add(fillLight);
+const lighting = createLightingSystem(scene, renderer, {
+  initialPreset: 'afternoon',
+});
 
 // ---------------------------------------------------------------------------
 // Camera, responsive portrait framing & OrbitControls
@@ -158,7 +105,6 @@ scene.add(fillLight);
 
 function computeResponsiveFov(aspect) {
   if (aspect >= 0.75) return BASE_FOV;
-  // Gently widen vertical FOV on narrow portrait viewports so SLOT 1–SLOT 5 stay unclipped
   return THREE.MathUtils.clamp(BASE_FOV + (0.75 - aspect) * 76, BASE_FOV, 64);
 }
 
@@ -186,7 +132,7 @@ const camera = new THREE.PerspectiveCamera(
   computeResponsiveFov(initialAspect),
   initialAspect,
   0.5,
-  1050
+  1250
 );
 
 let currentPresetKey = 'heroAerial';
@@ -256,15 +202,25 @@ controls.addEventListener('start', () => {
 });
 
 // ---------------------------------------------------------------------------
-// Build Stage 3 modular world assemblies
+// Build Stage 4A modular world assemblies
 // ---------------------------------------------------------------------------
 
 const { updateTerrain } = createTerrain(scene);
 const { towerGroup } = createHokageTower(scene);
 const { updateBridgeAndWaterfront, lanternCoreMaterial, clearedMoorings } = createBridgesAndWaterfront(scene);
+const { waterGroup, updateWater, syncLighting: syncWaterLighting } = createCanalWater(scene, {
+  sunDirection: lighting.sunDirection,
+  clearedMoorings,
+  fogColor: LIGHTING_PRESETS.afternoon.fog.color,
+  fogDensity: LIGHTING_PRESETS.afternoon.fog.density,
+});
 const { cliffStructuresGroup } = createCliffStructures(scene);
 const { villageRoot, houseFootprints, buildingCount, lanternEmissiveMat } = createVillage(scene);
 createPlaceholders(scene);
+
+// Register emissive lantern materials for future Stage 4B/4C sunset & night scaling
+lighting.registerLanternMaterial(lanternCoreMaterial);
+lighting.registerLanternMaterial(lanternEmissiveMat);
 
 // ---------------------------------------------------------------------------
 // Optimized Zone Overlay (merged pads & merged wireframes -> ~13 draw calls)
@@ -398,7 +354,7 @@ function createZoneOverlay(footprints) {
   ]);
   overlay.add(new THREE.LineSegments(canalBorderGeo, new THREE.LineBasicMaterial({ color: '#7DD3FC' })));
 
-  // 3. All 36 buildable house footprints merged into 1 pad Mesh + 1 wireframe LineSegments
+  // 3. All village building footprints merged into 1 pad Mesh + 1 wireframe LineSegments
   const padGeos = [];
   const houseWireGeos = [];
 
@@ -492,29 +448,21 @@ if (zoneFootprintsLabel) {
 const fpsEl = document.getElementById('fps-value');
 const drawCallsEl = document.getElementById('draw-calls-value');
 
-let currentShadowSize = 0;
-
 function applyQuality(level) {
   const cfg = QUALITY_PRESETS[level] ?? QUALITY_PRESETS.medium;
   const dpr = Math.min(window.devicePixelRatio || 1, cfg.dpr);
   renderer.setPixelRatio(Math.max(1.0, cfg.dpr <= 1.0 ? 1.0 : dpr));
   renderer.setSize(window.innerWidth, window.innerHeight, false);
 
-  if (currentShadowSize !== cfg.shadowSize) {
-    currentShadowSize = cfg.shadowSize;
-    sunLight.shadow.mapSize.set(cfg.shadowSize, cfg.shadowSize);
-    if (sunLight.shadow.map) {
-      sunLight.shadow.map.dispose();
-      sunLight.shadow.map = null;
-    }
-  }
+  lighting.setShadowMapSize(cfg.shadowSize);
+  setProceduralTextureResolution(cfg.texRes, maxAnisotropy);
 
   for (const btn of qualityButtons) {
     btn.classList.toggle('is-active', btn.dataset.quality === level);
   }
 }
 
-applyQuality(window.innerWidth < 768 ? 'medium' : 'high');
+applyQuality(initialQualityKey);
 
 function setActivePresetButton(key) {
   for (const btn of presetButtons) {
@@ -597,6 +545,7 @@ function animate(now) {
   }
 
   updateTerrain(elapsed);
+  updateWater(elapsed);
   updateBridgeAndWaterfront(elapsed);
 
   renderer.render(scene, camera);
@@ -616,14 +565,22 @@ function animate(now) {
 
 requestAnimationFrame(animate);
 
-// Expose clean hook object for Stage 2B+ Hokage swaps, Stage 4 PBR hydration & verification
+// Expose clean hook object for Stage 2B Hokage swaps, Stage 4B/4C lighting presets & PBR hydration
 window.konohaStage1 = {
   scene,
   camera,
   controls,
+  lighting,
+  LIGHTING_PRESETS,
+  registerLightingPreset,
+  applyLightingPreset(presetId) {
+    lighting.applyPreset(presetId);
+    syncWaterLighting(lighting);
+  },
   STAGE_ANCHORS,
   PBR_SLOTS,
   villageRoot,
+  waterGroup,
   houseFootprints,
   buildingCount,
   towerGroup,
@@ -635,6 +592,7 @@ window.konohaStage1 = {
   replaceHokageRock,
   createPBRMaterial,
   hydratePBRMaterial,
+  setProceduralTextureResolution,
   getRegisteredPBRMaterials,
   loadTextureOptional,
   loadGLBOptional,
