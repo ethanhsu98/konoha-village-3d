@@ -1047,23 +1047,26 @@ export function createVillage(scene) {
   villageRoot.name = 'VillageRoot';
 
   const windowDarkMat = new THREE.MeshStandardMaterial({
-    color: '#242B31',
-    roughness: 0.32,
-    metalness: 0.24,
+    color: '#1B242E',
+    roughness: 0.18,
+    metalness: 0.35,
+    envMapIntensity: 1.2,
   });
   const windowLitMat = new THREE.MeshStandardMaterial({
-    color: '#242B31',
+    color: '#1B242E',
     emissive: '#FFBE6B',
     emissiveIntensity: 0.0,
-    roughness: 0.32,
-    metalness: 0.24,
+    roughness: 0.18,
+    metalness: 0.35,
+    envMapIntensity: 1.2,
   });
   const windowLitWarmMat = new THREE.MeshStandardMaterial({
-    color: '#242B31',
+    color: '#1B242E',
     emissive: '#FFA852',
     emissiveIntensity: 0.0,
-    roughness: 0.32,
-    metalness: 0.24,
+    roughness: 0.18,
+    metalness: 0.35,
+    envMapIntensity: 1.2,
   });
 
   // Shared Stage 2A/3 calibrated PBR materials (zero 404 fetches)

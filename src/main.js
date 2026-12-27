@@ -553,6 +553,27 @@ function applyQuality(level) {
 
 applyQuality(initialQualityKey);
 
+// Optional URL query deep-link (e.g. ?mode=walk&walkZ=53&lighting=sunset) — no effect on normal loads
+{
+  const urlParams = new URLSearchParams(window.location.search);
+  const reqLighting = urlParams.get('lighting');
+  if (reqLighting && LIGHTING_PRESETS[reqLighting]) {
+    selectLightingPreset(reqLighting, 0);
+  }
+  if (urlParams.get('mode') === 'walk') {
+    setNavigationMode('walk');
+    const hasX = urlParams.has('walkX');
+    const hasZ = urlParams.has('walkZ');
+    if (hasX || hasZ) {
+      const wx = hasX ? Number(urlParams.get('walkX')) : 0;
+      const wz = hasZ ? Number(urlParams.get('walkZ')) : 53;
+      if (Number.isFinite(wx) && Number.isFinite(wz)) {
+        walkMode.setPose(wx, wz, 0, 0.04);
+      }
+    }
+  }
+}
+
 function setActivePresetButton(key) {
   for (const btn of presetButtons) {
     btn.classList.toggle('is-active', btn.dataset.preset === key);

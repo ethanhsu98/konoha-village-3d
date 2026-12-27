@@ -259,8 +259,8 @@ function generateSlotCanvases(slotName, size) {
         b = clamp(Math.round(238 * tint - lowerWeather * 10), 175, 250);
         rough = clamp(Math.round(224 + (1 - fine) * 26 + lowerWeather * 12), 205, 255);
       } else if (slotName === 'cobblestone_01') {
-        // Worn rounded stone blocks, gritty mortar seams & subtle moss/dirt tint
-        normalStrength = 3.5;
+        // Worn rounded stone blocks, softened gritty mortar seams (~25% softer contrast) & subtle moss tint
+        normalStrength = 2.65;
         const rows = 10;
         const cols = 8;
         const rowIdx = Math.floor(v * rows);
@@ -269,7 +269,7 @@ function generateSlotCanvases(slotName, size) {
         const sv = (v * rows) % 1;
         const colIdx = Math.floor(u * cols + offsetU) % cols;
 
-        // Rounded pillow stone profile with recessed mortar channel
+        // Rounded pillow stone profile with gently recessed mortar channel
         const dx = Math.abs(su - 0.5) * 2.0;
         const dy = Math.abs(sv - 0.5) * 2.0;
         const edgeDist = Math.max(dx, dy);
@@ -278,16 +278,16 @@ function generateSlotCanvases(slotName, size) {
 
         const stoneTone = hashPeriodic(colIdx, rowIdx, cols, rows, 241);
         const grit = tileFbm(u, v, 20, 20, 3, 257);
-        const moss = mortar * clamp((tileFbm(u, v, 6, 6, 2, 269) - 0.45) * 2.2, 0, 1);
+        const moss = mortar * clamp((tileFbm(u, v, 6, 6, 2, 269) - 0.45) * 2.0, 0, 1);
 
         const dome = Math.sqrt(clamp(1.0 - mortar * mortar, 0, 1));
-        h = clamp(dome * 0.68 + (grit - 0.5) * 0.22 - mortar * 0.32, 0, 1);
+        h = clamp(dome * 0.66 + (grit - 0.5) * 0.2 - mortar * 0.23, 0, 1);
 
-        const baseShade = (0.82 + stoneTone * 0.2 + (grit - 0.5) * 0.14) * (1.0 - mortar * 0.34);
-        r = clamp(Math.round(234 * baseShade - moss * 34), 108, 250);
-        g = clamp(Math.round(231 * baseShade - moss * 12), 112, 248);
-        b = clamp(Math.round(224 * baseShade - moss * 32), 102, 244);
-        rough = clamp(Math.round(206 + mortar * 46 + (1 - grit) * 24), 175, 255);
+        const baseShade = (0.85 + stoneTone * 0.17 + (grit - 0.5) * 0.12) * (1.0 - mortar * 0.24);
+        r = clamp(Math.round(234 * baseShade - moss * 26), 124, 250);
+        g = clamp(Math.round(231 * baseShade - moss * 10), 126, 248);
+        b = clamp(Math.round(224 * baseShade - moss * 24), 118, 244);
+        rough = clamp(Math.round(206 + mortar * 36 + (1 - grit) * 22), 178, 255);
       } else {
         // ground_soil: fine packed-earth, rich woodland moss/dry-grass foliage micro-noise & micro-pebbles
         normalStrength = 2.75;
@@ -393,3 +393,276 @@ export function disposeProceduralTextures(keepResolution = null) {
     textureSetCache.delete(key);
   }
 }
+
+// ---------------------------------------------------------------------------
+// Stage 5B: Procedural Alpha-Cutout Foliage Cards & Soft Radial Contact AO
+// ---------------------------------------------------------------------------
+
+function makeSeededRand(seed) {
+  let s = seed >>> 0;
+  return () => {
+    s = (s + 0x6D2B79F5) | 0;
+    let t = Math.imul(s ^ (s >>> 15), 1 | s);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/**
+ * Generates a crisp 512x512 alpha-cutout Japanese cedar / pine bough CanvasTexture.
+ * High-value neutral-tinted foliage strokes multiply cleanly with per-instance color
+ * and vertex AO, cutting naturally at alphaTest: 0.42 with zero rectangular borders.
+ */
+function buildPineNeedleCardCanvas(size = 512) {
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  ctx.clearRect(0, 0, size, size);
+
+  const rand = makeSeededRand(51501);
+  const cx = size * 0.5;
+  const baseY = size * 0.91;
+  const tipY = size * 0.08;
+
+  // Helper to paint a radiating cluster of fine overlapping pine needles along a twig
+  const drawNeedleTuft = (x, y, dirAngle, scale, brightness) => {
+    const needles = 11 + Math.floor(rand() * 7);
+    for (let i = 0; i < needles; i++) {
+      const fan = ((i / (needles - 1)) - 0.5) * 2.15 + (rand() - 0.5) * 0.22;
+      const ang = dirAngle + fan;
+      const len = (24 + rand() * 30) * scale;
+      const width = (2.6 + rand() * 2.2) * scale;
+      const shade = clamp(brightness + (rand() - 0.45) * 0.24, 0.56, 1.0);
+      const r = Math.round(clamp(shade * 224 + (rand() - 0.5) * 14, 115, 252));
+      const g = Math.round(clamp(shade * 244 + (rand() - 0.5) * 12, 130, 255));
+      const b = Math.round(clamp(shade * 212 + (rand() - 0.5) * 14, 105, 245));
+
+      ctx.strokeStyle = `rgba(${r}, ${g}, ${b}, 0.96)`;
+      ctx.lineWidth = width;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      const midX = x + Math.cos(ang) * len * 0.55;
+      const midY = y + Math.sin(ang) * len * 0.55 + len * 0.06;
+      const endX = x + Math.cos(ang) * len;
+      const endY = y + Math.sin(ang) * len + len * 0.14;
+      ctx.quadraticCurveTo(midX, midY, endX, endY);
+      ctx.stroke();
+    }
+  };
+
+  // Sub-branch skeleton fanning from the woody base up into a lush feathered cedar bough
+  const branches = [
+    // Central main spine
+    { x0: cx, y0: baseY, x1: cx + 4, y1: tipY, steps: 14, scale: 1.05, bright: 0.9 },
+    // Left & right sweeping lower-to-upper lateral boughs
+    { x0: cx, y0: size * 0.80, x1: size * 0.14, y1: size * 0.62, steps: 9, scale: 0.98, bright: 0.82 },
+    { x0: cx, y0: size * 0.80, x1: size * 0.86, y1: size * 0.60, steps: 9, scale: 0.98, bright: 0.84 },
+    { x0: cx, y0: size * 0.64, x1: size * 0.10, y1: size * 0.40, steps: 10, scale: 1.02, bright: 0.88 },
+    { x0: cx, y0: size * 0.64, x1: size * 0.90, y1: size * 0.42, steps: 10, scale: 1.02, bright: 0.90 },
+    { x0: cx, y0: size * 0.47, x1: size * 0.18, y1: size * 0.24, steps: 8, scale: 0.90, bright: 0.94 },
+    { x0: cx, y0: size * 0.47, x1: size * 0.82, y1: size * 0.25, steps: 8, scale: 0.90, bright: 0.95 },
+    { x0: cx, y0: size * 0.30, x1: size * 0.30, y1: size * 0.13, steps: 6, scale: 0.78, bright: 0.97 },
+    { x0: cx, y0: size * 0.30, x1: size * 0.70, y1: size * 0.14, steps: 6, scale: 0.78, bright: 0.97 },
+  ];
+
+  // Pass 1: Back darker shaded needle bed for lush overlapping volume
+  for (const br of branches) {
+    const ang = Math.atan2(br.y1 - br.y0, br.x1 - br.x0);
+    for (let s = 1; s <= br.steps; s++) {
+      const t = s / br.steps;
+      const px = lerp(br.x0, br.x1, t) + (rand() - 0.5) * 10;
+      const py = lerp(br.y0, br.y1, t) + (rand() - 0.5) * 10;
+      const sc = br.scale * lerp(1.05, 0.58, t);
+      drawNeedleTuft(px, py, ang, sc, br.bright * 0.74);
+    }
+  }
+
+  // Pass 2: Subtle dark woody stems & forks peeking through inner needles
+  ctx.lineCap = 'round';
+  for (let bi = 0; bi < branches.length; bi++) {
+    const br = branches[bi];
+    ctx.strokeStyle = 'rgba(110, 88, 70, 0.92)';
+    ctx.lineWidth = bi === 0 ? 7.5 : 4.2;
+    ctx.beginPath();
+    ctx.moveTo(br.x0, br.y0);
+    ctx.lineTo(lerp(br.x0, br.x1, 0.78), lerp(br.y0, br.y1, 0.78));
+    ctx.stroke();
+  }
+
+  // Pass 3: Sunlit foreground needle fans with crisp outer tips
+  for (const br of branches) {
+    const ang = Math.atan2(br.y1 - br.y0, br.x1 - br.x0);
+    for (let s = 1; s <= br.steps; s++) {
+      const t = s / br.steps;
+      const px = lerp(br.x0, br.x1, t) + (rand() - 0.5) * 8;
+      const py = lerp(br.y0, br.y1, t) + (rand() - 0.5) * 8;
+      const sc = br.scale * lerp(0.95, 0.54, t);
+      drawNeedleTuft(px, py, ang, sc, lerp(br.bright * 0.88, 1.0, t));
+    }
+  }
+
+  return canvas;
+}
+
+/**
+ * Generates a lush 512x512 alpha-cutout broadleaf foliage cluster CanvasTexture.
+ * Overlapping individual pointed oval leaves arranged into billowing sub-clusters
+ * leave airy serrated silhouette cutouts so sunlight filters gently through branches.
+ */
+function buildBroadleafClusterCardCanvas(size = 512) {
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  ctx.clearRect(0, 0, size, size);
+
+  const rand = makeSeededRand(51502);
+  const cx = size * 0.5;
+  const cy = size * 0.5;
+
+  const drawLeaf = (x, y, rx, ry, angle, shade, warmShift) => {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(angle);
+
+    const r = Math.round(clamp(shade * (224 + warmShift * 24), 108, 255));
+    const g = Math.round(clamp(shade * (244 + warmShift * 8), 126, 255));
+    const b = Math.round(clamp(shade * (206 - warmShift * 18), 96, 245));
+
+    ctx.fillStyle = `rgba(${r}, ${g}, ${b}, 0.98)`;
+    ctx.beginPath();
+    ctx.moveTo(-rx, 0);
+    ctx.bezierCurveTo(-rx * 0.45, -ry * 1.15, rx * 0.45, -ry * 1.05, rx, 0);
+    ctx.bezierCurveTo(rx * 0.45, ry * 1.05, -rx * 0.45, ry * 1.15, -rx, 0);
+    ctx.closePath();
+    ctx.fill();
+
+    // Faint central leaf midrib & subtle rim highlight
+    ctx.strokeStyle = `rgba(${Math.min(255, r + 18)}, ${Math.min(255, g + 16)}, ${Math.min(255, b + 12)}, 0.42)`;
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(-rx * 0.72, 0);
+    ctx.lineTo(rx * 0.76, 0);
+    ctx.stroke();
+
+    ctx.restore();
+  };
+
+  // 5 organic sub-cluster puffs forming a soft, irregular cloud-like leafy silhouette
+  const clusters = [
+    { x: cx, y: cy - 10, rad: size * 0.25, count: 44, baseShade: 0.92 },
+    { x: cx - size * 0.17, y: cy + size * 0.05, rad: size * 0.19, count: 32, baseShade: 0.85 },
+    { x: cx + size * 0.18, y: cy + size * 0.04, rad: size * 0.19, count: 32, baseShade: 0.88 },
+    { x: cx - size * 0.08, y: cy - size * 0.18, rad: size * 0.17, count: 28, baseShade: 0.96 },
+    { x: cx + size * 0.10, y: cy - size * 0.16, rad: size * 0.16, count: 26, baseShade: 0.97 },
+    { x: cx, y: cy + size * 0.19, rad: size * 0.15, count: 22, baseShade: 0.78 },
+  ];
+
+  // Pass 1: Deep shaded interior leaves giving dense canopy core
+  for (const cl of clusters) {
+    for (let i = 0; i < Math.floor(cl.count * 0.55); i++) {
+      const a = rand() * Math.PI * 2;
+      const dist = Math.sqrt(rand()) * cl.rad * 0.92;
+      const lx = cl.x + Math.cos(a) * dist;
+      const ly = cl.y + Math.sin(a) * dist;
+      const rx = 18 + rand() * 16;
+      const ry = rx * (0.48 + rand() * 0.22);
+      const outAng = Math.atan2(ly - cy, lx - cx) + (rand() - 0.5) * 1.1;
+      drawLeaf(lx, ly, rx, ry, outAng, cl.baseShade * (0.68 + rand() * 0.14), (rand() - 0.5) * 0.6);
+    }
+  }
+
+  // Pass 2: Subtle interior dark woody twig forks
+  ctx.strokeStyle = 'rgba(104, 82, 64, 0.85)';
+  ctx.lineWidth = 4.5;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(cx, cy + size * 0.26);
+  ctx.lineTo(cx, cy - size * 0.06);
+  ctx.moveTo(cx, cy + size * 0.08);
+  ctx.lineTo(cx - size * 0.16, cy - size * 0.02);
+  ctx.moveTo(cx, cy + size * 0.06);
+  ctx.lineTo(cx + size * 0.17, cy - size * 0.03);
+  ctx.stroke();
+
+  // Pass 3: Sunlit outer & upper leaves creating crisp serrated leafy margins
+  for (const cl of clusters) {
+    for (let i = 0; i < cl.count; i++) {
+      const a = rand() * Math.PI * 2;
+      const dist = Math.pow(rand(), 0.62) * cl.rad;
+      const lx = cl.x + Math.cos(a) * dist;
+      const ly = cl.y + Math.sin(a) * dist;
+      // Keep leaves comfortably inside canvas border so UV edges stay 100% transparent
+      const edgeDist = Math.hypot(lx - cx, ly - cy);
+      if (edgeDist > size * 0.435) continue;
+
+      const rx = 15 + rand() * 15;
+      const ry = rx * (0.46 + rand() * 0.24);
+      const outAng = Math.atan2(ly - cy, lx - cx) + (rand() - 0.5) * 0.95;
+      const topLift = clamp(1.0 - ly / size, 0, 1) * 0.14;
+      const shade = clamp(cl.baseShade * (0.86 + rand() * 0.16) + topLift, 0.68, 1.0);
+      drawLeaf(lx, ly, rx, ry, outAng, shade, (rand() - 0.35) * 0.9);
+    }
+  }
+
+  return canvas;
+}
+
+/**
+ * Generates a soft radial Contact AO decal texture (256x256 RGBA) with smooth falloff
+ * to seat trees, buildings, and wooden dock posts softly into the earth.
+ */
+function buildContactAOTextureCanvas(size = 256) {
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  ctx.clearRect(0, 0, size, size);
+
+  const c = size * 0.5;
+  const grad = ctx.createRadialGradient(c, c, size * 0.04, c, c, size * 0.49);
+  grad.addColorStop(0.0, 'rgba(18, 20, 16, 0.96)');
+  grad.addColorStop(0.36, 'rgba(20, 22, 18, 0.72)');
+  grad.addColorStop(0.68, 'rgba(22, 24, 20, 0.28)');
+  grad.addColorStop(0.88, 'rgba(22, 24, 20, 0.07)');
+  grad.addColorStop(1.0, 'rgba(22, 24, 20, 0.0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, size, size);
+  return canvas;
+}
+
+let cachedFoliageCards = null;
+
+/**
+ * Returns cached procedural Stage 5B alpha-cutout foliage textures (`pineMap`,
+ * `broadleafMap`) and soft radial `contactAOMap` (zero external file requests).
+ */
+export function getFoliageCardTextures(maxAnisotropy = currentAnisotropy) {
+  if (cachedFoliageCards) return cachedFoliageCards;
+
+  const aniso = clamp(maxAnisotropy, 1, 4);
+
+  const makeCardTex = (canvas, srgb = true) => {
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+    tex.wrapS = THREE.ClampToEdgeWrapping;
+    tex.wrapT = THREE.ClampToEdgeWrapping;
+    tex.anisotropy = aniso;
+    tex.generateMipmaps = true;
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.needsUpdate = true;
+    return tex;
+  };
+
+  cachedFoliageCards = {
+    pineMap: makeCardTex(buildPineNeedleCardCanvas(512), true),
+    broadleafMap: makeCardTex(buildBroadleafClusterCardCanvas(512), true),
+    contactAOMap: makeCardTex(buildContactAOTextureCanvas(256), true),
+  };
+
+  return cachedFoliageCards;
+}
+

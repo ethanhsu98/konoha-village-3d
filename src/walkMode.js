@@ -1,14 +1,16 @@
 import * as THREE from 'three';
 import { STAGE_ANCHORS, getTerrainHeight, isCanal } from './terrain.js';
+import { getBridgeDeckTopY } from './bridge.js';
 
 // ---------------------------------------------------------------------------
 // Walk Mode constants & world collision geometry derived from STAGE_ANCHORS
 // ---------------------------------------------------------------------------
 
-const EYE_HEIGHT = 1.7;
-const WALK_SPEED = 7.2;
-const SPRINT_SPEED = 13.0;
+const EYE_HEIGHT = 1.75;
+const WALK_SPEED = 8.5;
+const SPRINT_SPEED = 15.0;
 const PLAYER_RADIUS = 0.75;
+const WORLD_UP = new THREE.Vector3(0, 1, 0);
 
 const START_POSE = Object.freeze({
   x: 0.0,
@@ -48,13 +50,13 @@ const TOWER_STEPS = Object.freeze({
 const EXIT_TRANSITION_MS = 450;
 const STYLE_ELEMENT_ID = 'walk-mode-injected-styles';
 
-// Bridge descriptors for both elevation sampling and railing collision
+// Bridge descriptors for railing collision
 const BRIDGE_SPANS = [
   {
     x: STAGE_ANCHORS.mainBridge.x,
     zStart: STAGE_ANCHORS.mainBridge.zStart,
     zEnd: STAGE_ANCHORS.mainBridge.zEnd,
-    surfaceHalfWidth: 3.7,
+    surfaceHalfWidth: STAGE_ANCHORS.mainBridge.width * 0.5,
     walkHalfWidth: 3.55,
     peakY: STAGE_ANCHORS.mainBridge.peakY,
   },
@@ -62,7 +64,7 @@ const BRIDGE_SPANS = [
     x: sb.x,
     zStart: sb.zStart,
     zEnd: sb.zEnd,
-    surfaceHalfWidth: 2.3,
+    surfaceHalfWidth: sb.width * 0.5,
     walkHalfWidth: 2.2,
     peakY: sb.peakY,
   })),
@@ -78,11 +80,6 @@ function clamp(v, lo, hi) {
 
 function lerp(a, b, t) {
   return a + (b - a) * t;
-}
-
-function smoothstep(edge0, edge1, x) {
-  const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
-  return t * t * (3 - 2 * t);
 }
 
 function easeInOutCubic(t) {
@@ -106,9 +103,9 @@ function findWalkableBridge(x) {
 
 /**
  * Computes the walkable ground/deck elevation Y (in meters) at world (x, z).
- * Smoothly follows the parabolic arch of the main vermilion bridge and both cedar
- * side bridges, climbs the Hokage Tower front stone steps up to plinth height (4.6m),
- * and tracks getTerrainHeight(x, z) everywhere else.
+ * Samples the exact arched bridge deck top surface exported by src/bridge.js
+ * (`Math.max(groundY, bridgeDeckY)`), climbs the Hokage Tower front stone steps
+ * up to plinth height (4.6m), and tracks getTerrainHeight(x, z) everywhere else.
  *
  * @param {number} x
  * @param {number} z
@@ -116,25 +113,14 @@ function findWalkableBridge(x) {
  */
 export function getWalkSurfaceHeight(x, z) {
   const bankY = STAGE_ANCHORS.canal.bankY;
+  const bridgeDeckY = getBridgeDeckTopY(x, z);
 
-  // 1. Main vermilion bridge & both cedar side bridges (parabolic arch deck)
-  for (let i = 0; i < BRIDGE_SPANS.length; i++) {
-    const b = BRIDGE_SPANS[i];
-    if (Math.abs(x - b.x) <= b.surfaceHalfWidth && z >= b.zStart && z <= b.zEnd) {
-      const zMid = (b.zStart + b.zEnd) * 0.5;
-      const halfSpan = (b.zEnd - b.zStart) * 0.5;
-      const t = clamp((z - zMid) / halfSpan, -1, 1);
-      const archY = bankY + (b.peakY - bankY) * (1 - t * t);
+  // Base ground height (guard against canal bed dips if near embankment lip)
+  let groundY = isCanal(x, z) ? bankY : getTerrainHeight(x, z);
 
-      // Blend smoothly with bank terrain across the approach lips outside canal water
-      if (!isCanal(x, z)) {
-        const northW = smoothstep(b.zStart, Math.min(STAGE_ANCHORS.canal.zMin, b.zStart + 0.8), z);
-        const southW = 1 - smoothstep(Math.max(STAGE_ANCHORS.canal.zMax, b.zEnd - 0.8), b.zEnd, z);
-        const blend = Math.min(northW, southW);
-        return lerp(getTerrainHeight(x, z), archY, blend);
-      }
-      return archY;
-    }
+  // 1. Main vermilion bridge & both cedar side bridges: exact deck top surface
+  if (bridgeDeckY !== null) {
+    return Math.max(groundY, bridgeDeckY);
   }
 
   // 2. Hokage Tower front stone steps rising smoothly from plaza (3.6m) to plinth (4.6m)
@@ -142,14 +128,10 @@ export function getWalkSurfaceHeight(x, z) {
   if (Math.abs(x - towerX) <= TOWER_STEPS.halfWidth && z >= TOWER_STEPS.zTop - 0.35 && z <= TOWER_STEPS.zBottom) {
     const t = clamp((TOWER_STEPS.zBottom - z) / (TOWER_STEPS.zBottom - TOWER_STEPS.zTop), 0, 1);
     const baseY = getTerrainHeight(x, TOWER_STEPS.zBottom);
-    return lerp(baseY, TOWER_STEPS.plinthY, t);
+    groundY = Math.max(groundY, lerp(baseY, TOWER_STEPS.plinthY, t));
   }
 
-  // 3. Everywhere else: follow terrain height (guard against canal bed dips if near edge)
-  if (isCanal(x, z)) {
-    return bankY;
-  }
-  return getTerrainHeight(x, z);
+  return groundY;
 }
 
 // ---------------------------------------------------------------------------
@@ -166,8 +148,8 @@ function ensureWalkModeStyles() {
   styleEl.textContent = `
     #walk-joystick {
       position: fixed;
-      left: max(18px, env(safe-area-inset-left));
-      bottom: max(18px, env(safe-area-inset-bottom));
+      left: max(22px, env(safe-area-inset-left));
+      bottom: max(26px, env(safe-area-inset-bottom));
       z-index: 25;
       width: 108px;
       height: 108px;
@@ -343,6 +325,8 @@ export class WalkModeController {
     this._yaw = START_POSE.yaw;
     this._pitch = START_POSE.pitch;
     this._euler = new THREE.Euler(this._pitch, this._yaw, 0, 'YXZ');
+    this._forwardVec = new THREE.Vector3();
+    this._rightVec = new THREE.Vector3();
 
     // Saved OrbitControls pose for smooth restoration on exit
     this._savedOrbitPos = null;
@@ -362,7 +346,7 @@ export class WalkModeController {
     this._joyPointerId = null;
     this._joyX = 0;
     this._joyY = 0;
-    this._joyMaxRadius = 32;
+    this._joyMaxRadius = 34;
 
     // Injected DOM elements
     this._styleEl = null;
@@ -533,6 +517,27 @@ export class WalkModeController {
   }
 
   /**
+   * Positions the walker cleanly at (x, z) with exact surface + EYE_HEIGHT elevation
+   * and optional yaw/pitch angles (used for Walk Mode teleporting & QA checks).
+   *
+   * @param {number} x
+   * @param {number} z
+   * @param {number} [yaw]
+   * @param {number} [pitch]
+   */
+  setPose(x, z, yaw = this._yaw, pitch = this._pitch) {
+    const surfaceY = getWalkSurfaceHeight(x, z);
+    this._pos.set(x, surfaceY + EYE_HEIGHT, z);
+    this._velX = 0;
+    this._velZ = 0;
+    this._yaw = yaw;
+    this._pitch = clamp(pitch, PITCH_MIN, PITCH_MAX);
+    if (this._active) {
+      this._syncCameraTransform();
+    }
+  }
+
+  /**
    * Per-frame update. Advances Walk Mode kinematics & collision when active,
    * or steps any smooth exit camera lerp if in progress; returns early otherwise.
    *
@@ -572,19 +577,23 @@ export class WalkModeController {
     const isSprinting = this._keys.has('ShiftLeft') || this._keys.has('ShiftRight');
     const maxSpeed = isSprinting ? SPRINT_SPEED : WALK_SPEED;
 
-    // Forward/right unit vectors on XZ plane from yaw (yaw = 0 faces -Z)
-    const sinY = Math.sin(this._yaw);
-    const cosY = Math.cos(this._yaw);
-    const fwdX = -sinY;
-    const fwdZ = -cosY;
-    const rightX = cosY;
-    const rightZ = -sinY;
+    // Project camera look direction strictly onto horizontal XZ plane so pitch never
+    // alters speed and forward/backward movement are strictly symmetric 1.0x
+    this._euler.set(this._pitch, this._yaw, 0, 'YXZ');
+    this._forwardVec.set(0, 0, -1).applyEuler(this._euler);
+    this._forwardVec.y = 0;
+    if (this._forwardVec.lengthSq() > 1e-8) {
+      this._forwardVec.normalize();
+    } else {
+      this._forwardVec.set(-Math.sin(this._yaw), 0, -Math.cos(this._yaw)).normalize();
+    }
+    this._rightVec.crossVectors(this._forwardVec, WORLD_UP).normalize();
 
-    const targetVelX = (fwdX * moveForward + rightX * moveRight) * maxSpeed;
-    const targetVelZ = (fwdZ * moveForward + rightZ * moveRight) * maxSpeed;
+    const targetVelX = (this._forwardVec.x * moveForward + this._rightVec.x * moveRight) * maxSpeed;
+    const targetVelZ = (this._forwardVec.z * moveForward + this._rightVec.z * moveRight) * maxSpeed;
 
-    // Smooth horizontal velocity damping for responsive yet natural movement
-    const horizAlpha = 1 - Math.exp(-14.0 * safeDt);
+    // Symmetric horizontal velocity damping for crisp, responsive feel in all directions
+    const horizAlpha = 1 - Math.exp(-16.0 * safeDt);
     this._velX += (targetVelX - this._velX) * horizAlpha;
     this._velZ += (targetVelZ - this._velZ) * horizAlpha;
 
@@ -601,10 +610,25 @@ export class WalkModeController {
     this._pos.x = resolved.x;
     this._pos.z = resolved.z;
 
-    // 3. Smooth vertical tracking across bridge arches, stone steps, and terraced terrain
-    const targetEyeY = getWalkSurfaceHeight(this._pos.x, this._pos.z) + EYE_HEIGHT;
-    const vertAlpha = 1 - Math.exp(-12.0 * safeDt);
-    this._pos.y += (targetEyeY - this._pos.y) * vertAlpha;
+    // 3. Accurate vertical tracking across bridge arches, stone steps, and terraced terrain
+    //    Guarantees camera.position.y stays strictly ~1.75m above exact deck/ground surface
+    const surfaceY = getWalkSurfaceHeight(this._pos.x, this._pos.z);
+    const targetEyeY = surfaceY + EYE_HEIGHT;
+    const onBridge = getBridgeDeckTopY(this._pos.x, this._pos.z) !== null;
+    if (onBridge) {
+      // Track arched bridge deck directly so crossing the crest never dips toward planks
+      const bridgeAlpha = 1 - Math.exp(-32.0 * safeDt);
+      this._pos.y += (targetEyeY - this._pos.y) * bridgeAlpha;
+      if (this._pos.y < targetEyeY) {
+        this._pos.y = targetEyeY;
+      }
+    } else {
+      const vertAlpha = 1 - Math.exp(-22.0 * safeDt);
+      this._pos.y += (targetEyeY - this._pos.y) * vertAlpha;
+      if (this._pos.y < targetEyeY - 0.04) {
+        this._pos.y = targetEyeY - 0.04;
+      }
+    }
 
     // 4. Sync camera position & clamped YXZ orientation
     this._syncCameraTransform();
@@ -626,6 +650,9 @@ export class WalkModeController {
       window.removeEventListener('keydown', this._onKeyDown);
       window.removeEventListener('keyup', this._onKeyUp);
       window.removeEventListener('blur', this._onWindowBlur);
+      window.removeEventListener('pointermove', this._onJoyPointerMove);
+      window.removeEventListener('pointerup', this._onJoyPointerUp);
+      window.removeEventListener('pointercancel', this._onJoyPointerUp);
     }
 
     if (typeof document !== 'undefined') {
@@ -979,33 +1006,32 @@ export class WalkModeController {
     const rect = this._joystickEl.getBoundingClientRect();
     const cx = rect.left + rect.width * 0.5;
     const cy = rect.top + rect.height * 0.5;
-    let dx = clientX - cx;
-    let dy = clientY - cy;
+    const rawDx = clientX - cx;
+    const rawDy = clientY - cy;
 
     const maxR = this._joyMaxRadius;
-    const dist = Math.hypot(dx, dy);
-    if (dist > maxR) {
-      const scale = maxR / dist;
-      dx *= scale;
-      dy *= scale;
-    }
+    const rawDist = Math.hypot(rawDx, rawDy);
+    const unitX = rawDist > 1e-5 ? rawDx / rawDist : 0;
+    const unitY = rawDist > 1e-5 ? rawDy / rawDist : 0;
 
-    this._joyKnobEl.style.transform = `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0px)`;
+    // Visual knob offset clamped strictly to the ring while preserving full 1.0 input outside ring
+    const clampedDist = Math.min(rawDist, maxR);
+    const knobX = unitX * clampedDist;
+    const knobY = unitY * clampedDist;
+    this._joyKnobEl.style.transform = `translate3d(${knobX.toFixed(1)}px, ${knobY.toFixed(1)}px, 0px)`;
 
-    // Apply subtle deadzone so resting thumb does not drift
-    const norm = Math.min(1, dist / maxR);
-    const deadzone = 0.12;
+    // Strictly symmetric 360-degree radial normalization (0..1)
+    const norm = Math.min(1.0, rawDist / maxR);
+    const deadzone = 0.1;
     if (norm <= deadzone) {
       this._joyX = 0;
       this._joyY = 0;
       return;
     }
 
-    const scaled = (norm - deadzone) / (1 - deadzone);
-    const dirX = dist > 1e-5 ? dx / dist : 0;
-    const dirY = dist > 1e-5 ? dy / dist : 0;
-    this._joyX = dirX * scaled;
-    this._joyY = dirY * scaled;
+    const mag = (norm - deadzone) / (1.0 - deadzone);
+    this._joyX = unitX * mag;
+    this._joyY = unitY * mag;
   }
 
   // -------------------------------------------------------------------------
@@ -1017,6 +1043,10 @@ export class WalkModeController {
       window.addEventListener('keydown', this._onKeyDown);
       window.addEventListener('keyup', this._onKeyUp);
       window.addEventListener('blur', this._onWindowBlur);
+      // Track joystick smoothly even when the thumb drags far past the visual ring
+      window.addEventListener('pointermove', this._onJoyPointerMove);
+      window.addEventListener('pointerup', this._onJoyPointerUp);
+      window.addEventListener('pointercancel', this._onJoyPointerUp);
     }
 
     if (typeof document !== 'undefined') {

@@ -33,6 +33,65 @@ function makeBridgeDeckTexture(size = 256) {
   return tex;
 }
 
+const BRIDGE_DECK_THICKNESS = 0.24;
+
+/**
+ * Evaluates the exact top surface Y (in meters) of the arched vermilion main bridge
+ * or either weathered cedar side bridge at world (x, z), or returns null if (x, z)
+ * is not over any bridge deck. Shared with src/walkMode.js so Walk Mode eye height
+ * stays accurately ~1.75m above the wooden planks across the entire arch crest.
+ *
+ * @param {number} x
+ * @param {number} z
+ * @returns {number | null}
+ */
+export function getBridgeDeckTopY(x, z) {
+  const bankY = STAGE_ANCHORS.canal.bankY;
+  const bridges = [STAGE_ANCHORS.mainBridge, ...STAGE_ANCHORS.sideBridges];
+
+  for (let i = 0; i < bridges.length; i++) {
+    const b = bridges[i];
+    if (Math.abs(x - b.x) <= b.width * 0.5 && z >= b.zStart && z <= b.zEnd) {
+      const zMid = (b.zStart + b.zEnd) * 0.5;
+      const halfSpan = (b.zEnd - b.zStart) * 0.5;
+      const t = THREE.MathUtils.clamp((z - zMid) / halfSpan, -1, 1);
+      const archCenterY = bankY + (b.peakY - bankY) * (1 - t * t);
+      // Account for the plank box half-thickness (0.12m) along the tilted deck normal
+      const slope = (-2 * (b.peakY - bankY) * t) / halfSpan;
+      const topOffset = (BRIDGE_DECK_THICKNESS * 0.5) * Math.sqrt(1 + slope * slope);
+      return archCenterY + topOffset;
+    }
+  }
+  return null;
+}
+
+/**
+ * Returns the world positions of all wooden canal dock mooring posts (resting on the
+ * stone quay platforms at Y = 0.28m) for Stage 5B grounded Contact AO placement.
+ *
+ * @returns {Array<{ x: number, y: number, z: number, radius: number }>}
+ */
+export function getDockPostPositions() {
+  const landings = [
+    ...STAGE_ANCHORS.boatMoorings.map((m) => ({ x: m.stepX, bank: m.bank })),
+    { x: -12.0, bank: 'north' },
+  ];
+  const posts = [];
+  for (const { x, bank } of landings) {
+    const dir = bank === 'north' ? 1 : -1;
+    const edgeZ = bank === 'north' ? STAGE_ANCHORS.canal.zMin : STAGE_ANCHORS.canal.zMax;
+    for (const bx of [-0.15, 1.25, 2.65]) {
+      posts.push({
+        x: x + bx,
+        y: 0.28, // Stone quay top surface (-0.56 + 1.68 / 2)
+        z: edgeZ + dir * 2.02,
+        radius: 0.62,
+      });
+    }
+  }
+  return posts;
+}
+
 /**
  * Adds an arched Japanese bridge into the provided GeometryBatcher.
  */

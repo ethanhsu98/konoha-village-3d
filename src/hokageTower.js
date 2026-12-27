@@ -169,11 +169,12 @@ export function createHokageTower(scene) {
   metalCapMat.name = 'TowerMetalTrim';
 
   const windowMat = new THREE.MeshStandardMaterial({
-    color: '#22282E',
+    color: '#1B242E',
     emissive: '#FFBE6B',
     emissiveIntensity: 0.0,
-    roughness: 0.28,
-    metalness: 0.28,
+    roughness: 0.18,
+    metalness: 0.35,
+    envMapIntensity: 1.2,
   });
   windowMat.name = 'TowerGlass';
 

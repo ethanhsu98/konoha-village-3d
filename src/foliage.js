@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { ensureUV1 } from './assets.js';
+import { getFoliageCardTextures } from './proceduralTextures.js';
+import { getDockPostPositions } from './bridge.js';
 import {
   STAGE_ANCHORS,
   getTerrainHeight,
@@ -10,14 +12,14 @@ import {
 } from './terrain.js';
 
 /**
- * Stage 5: High-efficiency instanced Konoha foliage & mossy woodland boulders.
- * - 7 InstancedMesh draw calls total (Cedar trunks/canopies, Broadleaf trunks/canopies,
- *   Woodland shrubs, Shoreline reeds, Mossy boulders) with ZERO external asset fetches.
+ * Stage 5B: Soft-realism instanced Konoha woodland, alpha-cutout leaf-card canopies,
+ * denser south-bank & hillside forest belts, and 1-draw-call grounded Contact AO.
+ * - 8 InstancedMesh draw calls total (Cedar trunks/leaf-card canopies, Broadleaf trunks/
+ *   leaf-card canopies, Leafy woodland shrubs, Shoreline reeds, Mossy boulders, Contact AO)
+ *   with ZERO external asset fetches.
  * - GPU vertex-shader wind sway via material.onBeforeCompile (zero CPU matrix updates/frame).
  * - Deterministic mulberry32 placement snapped cleanly to inner terrain, outer rolling
  *   woodland horizon, sandstone cliff plateau spires, and outer canal bank ramps.
- * - Dynamic runtime quality scaling (low ~450, medium ~850, high ~1300 foliage instances)
- *   with zone-interleaved instance ordering so every zone remains balanced at all tiers.
  */
 
 // ---------------------------------------------------------------------------
@@ -286,8 +288,79 @@ function finalizeMergedOrganic(parts) {
 }
 
 // ---------------------------------------------------------------------------
-// 1. Konoha Cedar / Pine Geometries (Trunk + 5-Tier Jagged Drooping Canopy)
+// 1. Konoha Cedar / Pine Geometries (Trunk + 19 Drooping Alpha-Leaf Branch Cards)
 // ---------------------------------------------------------------------------
+
+/**
+ * Builds a subtly cambered 2x2 subdivided leaf card (8 triangles) so alpha foliage
+ * boughs and leaf clusters have organic 3D curvature from every viewing angle.
+ * Anchor is at bottom-center (0, 0, 0) when pivotBottom=true, else centered (0, 0, 0).
+ */
+function buildCurvedLeafCard(width, height, droopZ = 0.0, archY = 0.0, pivotBottom = false) {
+  const geo = new THREE.PlaneGeometry(width, height, 2, 2);
+  if (pivotBottom) {
+    geo.translate(0, height * 0.5, 0);
+  }
+  const pos = geo.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const nx = x / Math.max(0.001, width * 0.5); // -1..1
+    const ny = pivotBottom ? y / Math.max(0.001, height) : (y / Math.max(0.001, height * 0.5)); // 0..1 or -1..1
+
+    // Gentle V-fold / cup camber across width + longitudinal arch/droop along length
+    const foldZ = (1.0 - nx * nx) * archY - (pivotBottom ? ny * ny * droopZ : (1.0 - ny * ny) * droopZ);
+    pos.setXYZ(i, x, y, foldZ);
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Normalizes a leaf-card BufferGeometry, transforms it into tree-local space, blends
+ * its vertex normals smoothly toward a spherical crown normal (soft sunlit foliage
+ * shading without harsh card seams), and bakes per-vertex crown AO + sun lift.
+ */
+function buildCrownLeafCardPart(cardGeo, matrix, crownCenter, colorFn) {
+  const g = cardGeo.index ? cardGeo.toNonIndexed() : cardGeo.clone();
+  g.applyMatrix4(matrix);
+
+  for (const attrName of Object.keys(g.attributes)) {
+    if (attrName !== 'position' && attrName !== 'normal' && attrName !== 'uv') {
+      g.deleteAttribute(attrName);
+    }
+  }
+  g.computeVertexNormals();
+  ensureUV1(g);
+
+  const pos = g.attributes.position;
+  const norm = g.attributes.normal;
+  const count = pos.count;
+  const colors = new Float32Array(count * 3);
+  const tmpSphere = new THREE.Vector3();
+  const tmpFace = new THREE.Vector3();
+
+  for (let i = 0; i < count; i++) {
+    const vx = pos.getX(i);
+    const vy = pos.getY(i);
+    const vz = pos.getZ(i);
+
+    tmpSphere.set(vx - crownCenter.x, (vy - crownCenter.y) * 0.85 + 0.55, vz - crownCenter.z).normalize();
+    tmpFace.set(norm.getX(i), norm.getY(i), norm.getZ(i)).normalize();
+    // Flip face normal to agree with outward hemisphere before blending
+    if (tmpFace.dot(tmpSphere) < 0) tmpFace.negate();
+    tmpFace.lerp(tmpSphere, 0.78).normalize();
+    norm.setXYZ(i, tmpFace.x, tmpFace.y, tmpFace.z);
+
+    const [r, gr, b] = colorFn(vx, vy, vz, tmpFace.x, tmpFace.y, tmpFace.z);
+    colors[i * 3] = r;
+    colors[i * 3 + 1] = gr;
+    colors[i * 3 + 2] = b;
+  }
+
+  g.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  return g;
+}
 
 function buildCedarTrunkGeometry() {
   const parts = [];
@@ -296,10 +369,10 @@ function buildCedarTrunkGeometry() {
   const posV = new THREE.Vector3();
   const sclV = new THREE.Vector3();
 
-  // Slightly curved tapered trunk with flared root skirt extending -1.2m below y=0
-  const totalH = 8.4;
+  // Slightly curved tapered trunk with flared root skirt extending -1.2m below y=0 up to y=8.2m
+  const totalH = 9.4;
   const yMin = -1.2;
-  const cyl = new THREE.CylinderGeometry(0.11, 0.44, totalH, 7, 7, false);
+  const cyl = new THREE.CylinderGeometry(0.085, 0.44, totalH, 7, 8, false);
   cyl.translate(0, yMin + totalH * 0.5, 0);
 
   const p = cyl.attributes.position;
@@ -317,7 +390,7 @@ function buildCedarTrunkGeometry() {
     vz *= barkWobble;
 
     // Gentle organic bow
-    vx += Math.sin(t * Math.PI) * 0.12;
+    vx += Math.sin(t * Math.PI) * 0.11;
     vz += Math.sin(t * Math.PI * 1.4 + 0.6) * 0.07;
 
     p.setXYZ(i, vx, vy, vz);
@@ -328,7 +401,7 @@ function buildCedarTrunkGeometry() {
       faceted: true,
       colorFn: (_x, y) => {
         const baseShade = lerp(0.68, 1.02, smoothstep(-0.6, 1.8, y));
-        const canopyAO = lerp(1.0, 0.56, smoothstep(2.6, 6.2, y));
+        const canopyAO = lerp(1.0, 0.58, smoothstep(2.6, 7.2, y));
         const v = baseShade * canopyAO;
         return [v, v * 0.97, v * 0.94];
       },
@@ -336,14 +409,15 @@ function buildCedarTrunkGeometry() {
   );
   cyl.dispose();
 
-  // 3 short woody lower branch stubs below the lowest bough tier
+  // 4 short woody lower branch stubs peeking authentically under the lowest pine boughs
   const stubs = [
-    { y: 2.15, ry: 0.4, rz: 1.05, len: 0.95, r: 0.085 },
-    { y: 2.65, ry: 2.5, rz: 1.12, len: 0.88, r: 0.075 },
-    { y: 3.1, ry: 4.5, rz: 1.02, len: 0.82, r: 0.07 },
+    { y: 2.1, ry: 0.4, rz: 1.08, len: 1.0, r: 0.085 },
+    { y: 2.6, ry: 2.35, rz: 1.14, len: 0.92, r: 0.075 },
+    { y: 3.15, ry: 4.35, rz: 1.05, len: 0.85, r: 0.07 },
+    { y: 4.2, ry: 1.25, rz: 1.12, len: 0.78, r: 0.06 },
   ];
   for (const s of stubs) {
-    const stubGeo = new THREE.CylinderGeometry(s.r * 0.45, s.r, s.len, 5, 1);
+    const stubGeo = new THREE.CylinderGeometry(s.r * 0.42, s.r, s.len, 5, 1);
     stubGeo.translate(0, s.len * 0.45, 0);
     quat.setFromEuler(new THREE.Euler(0, s.ry, s.rz));
     posV.set(0, s.y, 0);
@@ -353,7 +427,7 @@ function buildCedarTrunkGeometry() {
       normalizeOrganicPart(stubGeo, {
         matrix: mat4,
         faceted: true,
-        colorFn: () => [0.76, 0.73, 0.70],
+        colorFn: () => [0.74, 0.71, 0.68],
       })
     );
     stubGeo.dispose();
@@ -362,87 +436,71 @@ function buildCedarTrunkGeometry() {
   return finalizeMergedOrganic(parts);
 }
 
+/**
+ * Builds an organic tiered Konoha cedar/pine canopy from 19 drooping crossed alpha-leaf
+ * branch cards (zero solid cones), allowing soft sky & sunlight to filter through boughs.
+ */
 function buildCedarCanopyGeometry() {
   const parts = [];
   const mat4 = new THREE.Matrix4();
   const quat = new THREE.Quaternion();
+  const euler = new THREE.Euler(0, 0, 0, 'YXZ');
   const posV = new THREE.Vector3();
-  const sclV = new THREE.Vector3();
+  const sclV = new THREE.Vector3(1, 1, 1);
+  const crownCenter = new THREE.Vector3(0, 5.4, 0);
 
-  // 5 stacked offset jagged drooping bough tiers (authentic Japanese cedar/pine silhouette)
+  // 4 radiating drooping bough tiers (5 + 5 + 4 + 3 = 17 cards)
   const tiers = [
-    { y: 2.75, r: 2.78, h: 2.45, segs: 11, ox: 0.06, oz: -0.05, rotY: 0.12, tiltX: 0.03, tiltZ: -0.02, seed: 1.3 },
-    { y: 4.35, r: 2.38, h: 2.35, segs: 10, ox: -0.10, oz: 0.08, rotY: 0.78, tiltX: -0.03, tiltZ: 0.04, seed: 2.9 },
-    { y: 5.95, r: 1.92, h: 2.25, segs: 9, ox: 0.11, oz: 0.06, rotY: 1.48, tiltX: 0.02, tiltZ: 0.03, seed: 4.7 },
-    { y: 7.45, r: 1.42, h: 2.05, segs: 8, ox: -0.07, oz: -0.09, rotY: 2.25, tiltX: -0.02, tiltZ: -0.03, seed: 6.4 },
-    { y: 8.85, r: 0.90, h: 1.85, segs: 7, ox: 0.04, oz: 0.04, rotY: 3.10, tiltX: 0.02, tiltZ: 0.01, seed: 8.2 },
+    { y: 2.95, count: 5, cardW: 3.35, cardL: 3.35, pitch: 1.18, droop: 0.44, arch: 0.28, yOffset: 0.25, rotOff: 0.15 },
+    { y: 4.65, count: 5, cardW: 2.95, cardL: 2.95, pitch: 1.12, droop: 0.38, arch: 0.25, yOffset: 0.22, rotOff: 0.78 },
+    { y: 6.30, count: 4, cardW: 2.50, cardL: 2.55, pitch: 1.02, droop: 0.32, arch: 0.22, yOffset: 0.18, rotOff: 0.42 },
+    { y: 7.75, count: 3, cardW: 1.98, cardL: 2.15, pitch: 0.86, droop: 0.24, arch: 0.18, yOffset: 0.15, rotOff: 1.10 },
   ];
+
+  const colorFn = (x, y, z, _nx, ny) => {
+    const heightLift = lerp(0.76, 1.12, smoothstep(2.0, 9.8, y));
+    const radialOut = smoothstep(0.3, 2.5, Math.hypot(x, z));
+    const sunLift = clamp(ny * 0.5 + 0.5, 0, 1);
+    const v = lerp(0.68, 1.12, sunLift * 0.55 + radialOut * 0.45) * heightLift;
+    return [v * lerp(0.96, 1.03, sunLift), v * 1.01, v * 0.94];
+  };
 
   for (let ti = 0; ti < tiers.length; ti++) {
     const t = tiers[ti];
-    const cone = new THREE.ConeGeometry(t.r, t.h, t.segs, 3, false);
-    cone.translate(0, t.h * 0.5, 0);
+    for (let bi = 0; bi < t.count; bi++) {
+      const yaw = t.rotOff + (bi / t.count) * Math.PI * 2 + (((ti * 7 + bi * 13) % 11) - 5) * 0.045;
+      const pitchJitter = (((ti * 5 + bi * 17) % 9) - 4) * 0.032;
+      const rollJitter = (((ti * 11 + bi * 7) % 7) - 3) * 0.055;
+      const yJitter = (((bi * 19 + ti * 3) % 7) - 3) * 0.08;
 
-    const pos = cone.attributes.position;
-    for (let i = 0; i < pos.count; i++) {
-      let vx = pos.getX(i);
-      let vy = pos.getY(i);
-      let vz = pos.getZ(i);
+      const cardGeo = buildCurvedLeafCard(t.cardW, t.cardL, t.droop, t.arch, true);
+      // Orient card outward from trunk (+Z local after pitch around X) and slightly drooping
+      euler.set(t.pitch + pitchJitter, yaw, rollJitter, 'YXZ');
+      quat.setFromEuler(euler);
+      posV.set(Math.sin(yaw) * 0.14, t.y + yJitter, Math.cos(yaw) * 0.14);
+      mat4.compose(posV, quat, sclV);
 
-      const rad = Math.hypot(vx, vz);
-      const hFrac = clamp(vy / t.h, 0, 1);
-
-      if (rad > 0.001) {
-        const ang = Math.atan2(vz, vx);
-        // Alternating jagged bough fronds & notches
-        const frondWave = Math.sin(ang * Math.floor(t.segs * 0.5) + t.seed);
-        const fineJag = Math.cos(ang * (t.segs - 2) - t.seed * 1.7);
-        const asym = Math.sin(ang * 2.0 + t.seed * 0.8);
-
-        const rScale = 1.0 + (0.20 * frondWave + 0.11 * fineJag + 0.09 * asym) * (1.0 - hFrac * 0.65);
-        // Subtle convex cedar droop curve along mid-boughs
-        const bellCurve = 1.0 + Math.sin(hFrac * Math.PI) * 0.14;
-        vx *= rScale * bellCurve;
-        vz *= rScale * bellCurve;
-
-        // Protruding bough tips droop downward organically
-        const droop = (1.0 - hFrac) * (0.28 + 0.24 * Math.max(0, frondWave)) * (rad / t.r);
-        vy -= droop;
-      } else if (hFrac < 0.1) {
-        // Tuck bottom center slightly up to avoid flat disk underside
-        vy += 0.22;
-      }
-
-      pos.setXYZ(i, vx, vy, vz);
+      parts.push(buildCrownLeafCardPart(cardGeo, mat4, crownCenter, colorFn));
+      cardGeo.dispose();
     }
+  }
 
-    quat.setFromEuler(new THREE.Euler(t.tiltX, t.rotY, t.tiltZ));
-    posV.set(t.ox, t.y, t.oz);
-    sclV.set(1, 1, 1);
+  // Top crown leader spire: 2 crossed angled vertical pine-bough cards (total 19 cards)
+  for (let ci = 0; ci < 2; ci++) {
+    const cardGeo = buildCurvedLeafCard(1.75, 2.55, 0.12, 0.16, true);
+    euler.set(0.08 * (ci === 0 ? 1 : -1), ci * Math.PI * 0.5 + 0.35, 0.06 * (ci === 0 ? -1 : 1), 'YXZ');
+    quat.setFromEuler(euler);
+    posV.set(0, 8.2, 0);
     mat4.compose(posV, quat, sclV);
-
-    const tierProgress = ti / (tiers.length - 1);
-    parts.push(
-      normalizeOrganicPart(cone, {
-        matrix: mat4,
-        faceted: true,
-        colorFn: (_x, y, _z, _nx, ny) => {
-          const sunLift = clamp(ny * 0.5 + 0.5, 0, 1);
-          const heightLift = lerp(0.84, 1.08, tierProgress);
-          const v = lerp(0.60, 1.12, sunLift) * heightLift;
-          const warm = lerp(0.95, 1.04, sunLift);
-          return [v * warm, v, v * 0.92];
-        },
-      })
-    );
-    cone.dispose();
+    parts.push(buildCrownLeafCardPart(cardGeo, mat4, crownCenter, colorFn));
+    cardGeo.dispose();
   }
 
   return finalizeMergedOrganic(parts);
 }
 
 // ---------------------------------------------------------------------------
-// 2. Broadleaf Village / Courtyard Tree Geometries (Forked Trunk + 7-Puff Canopy)
+// 2. Broadleaf Village / Courtyard Tree Geometries (Forked Trunk + 16 Leaf Cards)
 // ---------------------------------------------------------------------------
 
 function buildBroadleafTrunkGeometry() {
@@ -452,10 +510,10 @@ function buildBroadleafTrunkGeometry() {
   const posV = new THREE.Vector3();
   const sclV = new THREE.Vector3();
 
-  // Tapered main trunk with buried root skirt (-0.95m to 2.55m)
-  const trunkH = 3.5;
+  // Tapered main trunk with buried root skirt (-0.95m to 2.65m)
+  const trunkH = 3.6;
   const yMin = -0.95;
-  const mainCyl = new THREE.CylinderGeometry(0.21, 0.37, trunkH, 7, 5, false);
+  const mainCyl = new THREE.CylinderGeometry(0.21, 0.38, trunkH, 7, 5, false);
   mainCyl.translate(0, yMin + trunkH * 0.5, 0);
 
   const mp = mainCyl.attributes.position;
@@ -468,8 +526,8 @@ function buildBroadleafTrunkGeometry() {
     const flare = Math.pow(1 - clamp((vy + 0.45) / 1.5, 0, 1), 2) * (0.28 + 0.12 * Math.sin(ang * 3.0));
     vx *= 1.0 + flare;
     vz *= 1.0 + flare;
-    vx += Math.sin(t * Math.PI) * 0.10;
-    vz -= Math.sin(t * Math.PI) * 0.06;
+    vx += Math.sin(t * Math.PI) * 0.11;
+    vz -= Math.sin(t * Math.PI) * 0.07;
     mp.setXYZ(i, vx, vy, vz);
   }
 
@@ -484,12 +542,12 @@ function buildBroadleafTrunkGeometry() {
   );
   mainCyl.dispose();
 
-  // 3 primary forked limbs + 1 secondary branch reaching into the multi-puff crown
+  // 4 primary/secondary forked limbs reaching cleanly into the airy leafy crown
   const branches = [
-    { bx: 0.04, by: 2.05, bz: 0.0, rx: 0.44, ry: 0.35, rz: -0.42, rTop: 0.09, rBot: 0.17, len: 2.15 },
-    { bx: -0.05, by: 2.18, bz: 0.04, rx: -0.38, ry: 2.35, rz: 0.46, rTop: 0.085, rBot: 0.16, len: 2.05 },
-    { bx: 0.02, by: 2.26, bz: -0.04, rx: 0.28, ry: 4.35, rz: 0.36, rTop: 0.08, rBot: 0.15, len: 1.95 },
-    { bx: 0.45, by: 2.95, bz: 0.38, rx: 0.25, ry: 1.2, rz: -0.55, rTop: 0.055, rBot: 0.10, len: 1.25 },
+    { bx: 0.04, by: 2.1, bz: 0.0, rx: 0.46, ry: 0.35, rz: -0.44, rTop: 0.085, rBot: 0.17, len: 2.25 },
+    { bx: -0.05, by: 2.2, bz: 0.04, rx: -0.40, ry: 2.35, rz: 0.48, rTop: 0.08, rBot: 0.16, len: 2.15 },
+    { bx: 0.02, by: 2.28, bz: -0.04, rx: 0.30, ry: 4.35, rz: 0.38, rTop: 0.075, rBot: 0.15, len: 2.05 },
+    { bx: 0.45, by: 2.95, bz: 0.38, rx: 0.25, ry: 1.2, rz: -0.58, rTop: 0.05, rBot: 0.10, len: 1.35 },
   ];
 
   for (const b of branches) {
@@ -504,7 +562,7 @@ function buildBroadleafTrunkGeometry() {
         matrix: mat4,
         faceted: true,
         colorFn: (_x, y) => {
-          const ao = lerp(0.95, 0.64, smoothstep(2.4, 4.2, y));
+          const ao = lerp(0.95, 0.64, smoothstep(2.4, 4.3, y));
           return [ao, ao * 0.96, ao * 0.92];
         },
       })
@@ -515,127 +573,103 @@ function buildBroadleafTrunkGeometry() {
   return finalizeMergedOrganic(parts);
 }
 
-function displaceOrganicPuff(geo, seed, squashY = 0.82, amp = 0.20) {
-  const pos = geo.attributes.position;
-  for (let i = 0; i < pos.count; i++) {
-    const vx = pos.getX(i);
-    const vy = pos.getY(i);
-    const vz = pos.getZ(i);
-    const len = Math.hypot(vx, vy, vz) || 1;
-    const nx = vx / len;
-    const ny = vy / len;
-    const nz = vz / len;
-
-    const lobe =
-      Math.sin(nx * 3.1 + seed) * Math.cos(nz * 2.9 - seed * 0.7) * 0.62 +
-      Math.sin(ny * 3.8 + nx * 2.4 + seed * 1.4) * 0.38;
-    const scale = 1.0 + lobe * amp;
-    // Slight flatter bottom shelf on each leaf cluster
-    const flatBottom = ny < -0.2 ? 1.0 + ny * 0.16 : 1.0;
-
-    pos.setXYZ(i, vx * scale, vy * scale * squashY * flatBottom, vz * scale);
-  }
-  return geo;
-}
-
+/**
+ * Builds a soft billowing broadleaf canopy from 16 angled, gently cupped alpha leaf-cluster
+ * cards (no solid spheres/balls), with outward-biased spherical normals so light filters softly.
+ */
 function buildBroadleafCanopyGeometry() {
   const parts = [];
   const mat4 = new THREE.Matrix4();
   const quat = new THREE.Quaternion();
+  const euler = new THREE.Euler(0, 0, 0, 'YXZ');
   const posV = new THREE.Vector3();
-  const sclV = new THREE.Vector3();
+  const sclV = new THREE.Vector3(1, 1, 1);
+  const crownCenter = new THREE.Vector3(0, 4.35, 0);
 
-  // 7 overlapping sculpted faceted dodecahedron/icosahedron foliage puffs
-  const puffs = [
-    { x: 0.0, y: 5.05, z: 0.0, r: 1.62, squashY: 0.78, seed: 1.1, dodeca: false },
-    { x: 1.24, y: 4.32, z: 0.56, r: 1.38, squashY: 0.76, seed: 2.4, dodeca: true },
-    { x: -1.18, y: 4.42, z: 0.62, r: 1.42, squashY: 0.80, seed: 3.7, dodeca: false },
-    { x: -0.68, y: 4.18, z: -1.16, r: 1.34, squashY: 0.77, seed: 5.2, dodeca: true },
-    { x: 0.94, y: 4.02, z: -1.04, r: 1.24, squashY: 0.75, seed: 6.8, dodeca: false },
-    { x: -1.48, y: 3.55, z: -0.28, r: 1.04, squashY: 0.72, seed: 8.1, dodeca: true },
-    { x: 1.42, y: 3.48, z: -0.18, r: 1.02, squashY: 0.74, seed: 9.5, dodeca: false },
+  // 16 organically distributed leaf-cluster cards covering lower skirt, mid ring, crossed core, and crown cap
+  const cards = [
+    // Lower billowing outer skirt (6 cards angled slightly outward/downward)
+    { x: 1.55, y: 3.72, z: 0.52, w: 2.55, h: 2.35, rx: 0.58, ry: 1.22, rz: 0.22 },
+    { x: -1.48, y: 3.78, z: 0.66, w: 2.58, h: 2.38, rx: 0.55, ry: -1.16, rz: -0.18 },
+    { x: 0.35, y: 3.68, z: 1.58, w: 2.50, h: 2.28, rx: 0.62, ry: 0.22, rz: 0.14 },
+    { x: -0.45, y: 3.65, z: -1.52, w: 2.48, h: 2.30, rx: 0.60, ry: 2.86, rz: -0.16 },
+    { x: 1.32, y: 3.74, z: -1.10, w: 2.42, h: 2.24, rx: 0.56, ry: 2.22, rz: 0.20 },
+    { x: -1.36, y: 3.70, z: -0.96, w: 2.45, h: 2.26, rx: 0.58, ry: -2.18, rz: -0.22 },
+    // Mid-crown puff ring (5 cards angled upward to catch afternoon & sunset light)
+    { x: 1.15, y: 4.78, z: 0.82, w: 2.52, h: 2.40, rx: -0.42, ry: 0.92, rz: 0.16 },
+    { x: -1.18, y: 4.86, z: 0.72, w: 2.56, h: 2.42, rx: -0.40, ry: -0.98, rz: -0.14 },
+    { x: 0.08, y: 4.72, z: -1.28, w: 2.46, h: 2.36, rx: -0.44, ry: 3.06, rz: 0.12 },
+    { x: 1.12, y: 4.68, z: -0.78, w: 2.38, h: 2.28, rx: -0.38, ry: 2.14, rz: -0.18 },
+    { x: -1.04, y: 4.74, z: -0.84, w: 2.42, h: 2.30, rx: -0.42, ry: -2.24, rz: 0.15 },
+    // Crossed vertical volume core cards (3 cards filling silhouette cleanly from low Walk Mode angles)
+    { x: 0.0, y: 4.42, z: 0.0, w: 3.10, h: 2.75, rx: 0.12, ry: 0.25, rz: 0.08 },
+    { x: 0.05, y: 4.48, z: -0.04, w: 3.05, h: 2.70, rx: -0.10, ry: 1.30, rz: -0.06 },
+    { x: -0.06, y: 4.45, z: 0.06, w: 2.95, h: 2.65, rx: 0.08, ry: 2.35, rz: 0.10 },
+    // Sunlit crown dome cap cards (2 gently domed near-horizontal top canopies for Hero Aerial views)
+    { x: 0.22, y: 5.56, z: 0.16, w: 2.85, h: 2.75, rx: -1.28, ry: 0.55, rz: 0.12 },
+    { x: -0.26, y: 5.44, z: -0.22, w: 2.75, h: 2.65, rx: -1.32, ry: 2.15, rz: -0.14 },
   ];
 
-  for (const pf of puffs) {
-    const raw = pf.dodeca
-      ? new THREE.DodecahedronGeometry(pf.r, 1)
-      : new THREE.IcosahedronGeometry(pf.r, 1);
-    displaceOrganicPuff(raw, pf.seed, pf.squashY, 0.19);
+  const colorFn = (x, y, z, _nx, ny) => {
+    const heightFactor = smoothstep(2.8, 6.2, y);
+    const normalFactor = clamp(ny * 0.5 + 0.5, 0, 1);
+    const radialAO = smoothstep(0.45, 2.25, Math.hypot(x, y - 4.3, z));
+    const shade = lerp(0.68, 1.14, clamp(heightFactor * 0.44 + normalFactor * 0.40 + radialAO * 0.22, 0, 1));
+    const sunWarm = lerp(0.95, 1.05, normalFactor * heightFactor);
+    return [shade * sunWarm, shade * 1.01, shade * 0.92];
+  };
 
-    quat.setFromEuler(new THREE.Euler(pf.seed * 0.17, pf.seed * 0.9, pf.seed * 0.11));
-    posV.set(pf.x, pf.y, pf.z);
-    sclV.set(1, 1, 1);
+  for (const c of cards) {
+    const cardGeo = buildCurvedLeafCard(c.w, c.h, 0.26, 0.22, false);
+    euler.set(c.rx, c.ry, c.rz, 'YXZ');
+    quat.setFromEuler(euler);
+    posV.set(c.x, c.y, c.z);
     mat4.compose(posV, quat, sclV);
-
-    parts.push(
-      normalizeOrganicPart(raw, {
-        matrix: mat4,
-        faceted: true,
-        colorFn: (x, y, z, _nx, ny) => {
-          const heightFactor = smoothstep(2.8, 6.1, y);
-          const normalFactor = clamp(ny * 0.5 + 0.5, 0, 1);
-          const radialAO = smoothstep(0.6, 2.3, Math.hypot(x, y - 4.2, z));
-          const shade = lerp(0.62, 1.14, clamp(heightFactor * 0.45 + normalFactor * 0.42 + radialAO * 0.18, 0, 1));
-          const sunWarm = lerp(0.94, 1.05, normalFactor * heightFactor);
-          return [shade * sunWarm, shade * 1.01, shade * 0.91];
-        },
-      })
-    );
-    raw.dispose();
+    parts.push(buildCrownLeafCardPart(cardGeo, mat4, crownCenter, colorFn));
+    cardGeo.dispose();
   }
 
   return finalizeMergedOrganic(parts);
 }
 
 // ---------------------------------------------------------------------------
-// 3. Low Woodland Shrub / Bush Geometry (4 Irregular Low Faceted Mounds)
+// 3. Low Woodland Shrub / Bush Geometry (7 Crossed Alpha Leaf-Cluster Cards)
 // ---------------------------------------------------------------------------
 
 function buildWoodlandShrubGeometry() {
   const parts = [];
   const mat4 = new THREE.Matrix4();
   const quat = new THREE.Quaternion();
+  const euler = new THREE.Euler(0, 0, 0, 'YXZ');
   const posV = new THREE.Vector3();
-  const sclV = new THREE.Vector3();
+  const sclV = new THREE.Vector3(1, 1, 1);
+  const crownCenter = new THREE.Vector3(0, 0.45, 0);
 
-  const mounds = [
-    { x: 0.0, y: 0.42, z: 0.0, r: 0.86, squashY: 0.72, seed: 1.7 },
-    { x: 0.68, y: 0.30, z: 0.24, r: 0.66, squashY: 0.66, seed: 3.1 },
-    { x: -0.62, y: 0.32, z: 0.28, r: 0.64, squashY: 0.68, seed: 4.9 },
-    { x: -0.10, y: 0.28, z: -0.56, r: 0.62, squashY: 0.64, seed: 6.3 },
+  const cards = [
+    { x: 0.0, y: 0.52, z: 0.0, w: 1.75, h: 1.38, rx: 0.14, ry: 0.15, rz: 0.06 },
+    { x: 0.04, y: 0.50, z: -0.02, w: 1.72, h: 1.35, rx: -0.12, ry: 1.22, rz: -0.08 },
+    { x: -0.04, y: 0.48, z: 0.04, w: 1.68, h: 1.32, rx: 0.10, ry: 2.28, rz: 0.05 },
+    { x: 0.48, y: 0.42, z: 0.26, w: 1.38, h: 1.12, rx: 0.48, ry: 0.85, rz: 0.12 },
+    { x: -0.46, y: 0.44, z: 0.24, w: 1.36, h: 1.10, rx: 0.46, ry: -0.92, rz: -0.12 },
+    { x: 0.04, y: 0.40, z: -0.46, w: 1.34, h: 1.08, rx: 0.50, ry: 3.05, rz: 0.08 },
+    { x: 0.0, y: 0.78, z: 0.0, w: 1.65, h: 1.55, rx: -1.36, ry: 0.65, rz: 0.08 },
   ];
 
-  for (const m of mounds) {
-    const raw = new THREE.IcosahedronGeometry(m.r, 1);
-    displaceOrganicPuff(raw, m.seed, m.squashY, 0.22);
+  const colorFn = (_x, y, _z, _nx, ny) => {
+    const h = smoothstep(-0.05, 1.15, y);
+    const up = clamp(ny * 0.5 + 0.5, 0, 1);
+    const v = lerp(0.64, 1.12, h * 0.55 + up * 0.45);
+    return [v * 0.99, v * 1.02, v * 0.92];
+  };
 
-    // Pull lowest vertices slightly downward to embed cleanly on slopes
-    const pos = raw.attributes.position;
-    for (let i = 0; i < pos.count; i++) {
-      const vy = pos.getY(i);
-      if (vy < -m.r * m.squashY * 0.45) {
-        pos.setY(i, vy - 0.18);
-      }
-    }
-
-    quat.setFromEuler(new THREE.Euler(0, m.seed * 0.8, 0));
-    posV.set(m.x, m.y, m.z);
-    sclV.set(1, 1, 1);
+  for (const c of cards) {
+    const cardGeo = buildCurvedLeafCard(c.w, c.h, 0.18, 0.14, false);
+    euler.set(c.rx, c.ry, c.rz, 'YXZ');
+    quat.setFromEuler(euler);
+    posV.set(c.x, c.y, c.z);
     mat4.compose(posV, quat, sclV);
-
-    parts.push(
-      normalizeOrganicPart(raw, {
-        matrix: mat4,
-        faceted: true,
-        colorFn: (_x, y, _z, _nx, ny) => {
-          const h = smoothstep(-0.1, 1.05, y);
-          const up = clamp(ny * 0.5 + 0.5, 0, 1);
-          const v = lerp(0.58, 1.12, h * 0.55 + up * 0.45);
-          return [v * 0.99, v * 1.02, v * 0.91];
-        },
-      })
-    );
-    raw.dispose();
+    parts.push(buildCrownLeafCardPart(cardGeo, mat4, crownCenter, colorFn));
+    cardGeo.dispose();
   }
 
   return finalizeMergedOrganic(parts);
@@ -1000,14 +1034,15 @@ function pickPaletteColor(palette, rng, jitter = 0.04) {
 // ---------------------------------------------------------------------------
 
 const QUALITY_FRACTIONS = Object.freeze({
-  low: 450 / 1300,
-  medium: 850 / 1300,
+  low: 0.38,
+  medium: 0.68,
   high: 1.0,
 });
 
 /**
- * Builds instanced Konoha forest, cliff crest pines, inner courtyard trees/shrubs,
- * and outer canal bank reeds/bushes/mossy boulders.
+ * Builds instanced Konoha forest with alpha-cutout leaf-card canopies, cliff crest pines,
+ * denser south-bank & hillside woodland belts, inner courtyard greenery, outer canal bank
+ * reeds/bushes/boulders, and 1-draw-call grounded Contact AO decals.
  *
  * @param {THREE.Scene} scene
  * @param {{ houseFootprints?: Array<Object>, quality?: 'low' | 'medium' | 'high' }} [options]
@@ -1022,7 +1057,10 @@ export function createFoliage(scene, options = {}) {
   // Shared GPU wind uniform (zero CPU matrix updates per frame)
   const uWindTime = { value: 0 };
 
-  // Build 7 rich multi-part organic geometries
+  // Procedural 512x512 alpha-cutout foliage textures + 256x256 radial Contact AO decal
+  const { pineMap, broadleafMap, contactAOMap } = getFoliageCardTextures();
+
+  // Build 7 rich multi-part organic geometries (alpha leaf-card canopies, trunks, reeds, boulders)
   const cedarTrunkGeo = buildCedarTrunkGeometry();
   const cedarCanopyGeo = buildCedarCanopyGeometry();
   const broadleafTrunkGeo = buildBroadleafTrunkGeometry();
@@ -1031,7 +1069,7 @@ export function createFoliage(scene, options = {}) {
   const reedGeo = buildShorelineReedsGeometry();
   const boulderGeo = buildMossyBoulderGeometry();
 
-  // Materials (base color white so per-instance setColorAt + vertex AO multiply cleanly without over-darkening)
+  // Materials (base color white so per-instance setColorAt + vertex AO + leaf texture multiply cleanly)
   const cedarTrunkMat = new THREE.MeshStandardMaterial({
     color: '#ffffff',
     vertexColors: true,
@@ -1042,8 +1080,11 @@ export function createFoliage(scene, options = {}) {
 
   const cedarCanopyMat = new THREE.MeshStandardMaterial({
     color: '#ffffff',
+    map: pineMap,
+    alphaTest: 0.42,
+    side: THREE.DoubleSide,
     vertexColors: true,
-    roughness: 0.9,
+    roughness: 0.85,
     metalness: 0.0,
   });
   cedarCanopyMat.name = 'CedarCanopyMat';
@@ -1066,8 +1107,11 @@ export function createFoliage(scene, options = {}) {
 
   const broadleafCanopyMat = new THREE.MeshStandardMaterial({
     color: '#ffffff',
+    map: broadleafMap,
+    alphaTest: 0.42,
+    side: THREE.DoubleSide,
     vertexColors: true,
-    roughness: 0.88,
+    roughness: 0.85,
     metalness: 0.0,
   });
   broadleafCanopyMat.name = 'BroadleafCanopyMat';
@@ -1082,8 +1126,11 @@ export function createFoliage(scene, options = {}) {
 
   const shrubMat = new THREE.MeshStandardMaterial({
     color: '#ffffff',
+    map: broadleafMap,
+    alphaTest: 0.42,
+    side: THREE.DoubleSide,
     vertexColors: true,
-    roughness: 0.91,
+    roughness: 0.86,
     metalness: 0.0,
   });
   shrubMat.name = 'WoodlandShrubMat';
@@ -1121,13 +1168,13 @@ export function createFoliage(scene, options = {}) {
   });
   boulderMat.name = 'MossyBoulderMat';
 
-  // Calibrated natural palettes
+  // Calibrated natural palettes (including warm sunlit / olive / sage broadleaf variation)
   const PALETTES = {
     cedarTrunk: ['#4A382B', '#443327', '#513E30'],
-    cedarCanopy: ['#2D4C32', '#325335', '#385B39', '#3E623D', '#2F5034'],
+    cedarCanopy: ['#2E4E34', '#345738', '#3B603C', '#436941', '#315437'],
     broadleafTrunk: ['#584231', '#513D2D', '#604836'],
-    broadleafCanopy: ['#4E773C', '#56803E', '#5E8641', '#668D45', '#52793E'],
-    shrub: ['#3F6335', '#466B38', '#4F733B', '#587A40'],
+    broadleafCanopy: ['#517B3E', '#5D8642', '#6C9249', '#577A4A', '#738F4B', '#4B723E', '#63834B'],
+    shrub: ['#416637', '#4A703B', '#547840', '#5E8045', '#4B6E41'],
     reed: ['#4F703E', '#5A7941', '#668245', '#728A48'],
     boulder: ['#5B6059', '#555C54', '#61675D', '#586255', '#656A61'],
   };
@@ -1389,8 +1436,11 @@ export function createFoliage(scene, options = {}) {
   }
 
   // =========================================================================
-  // ZONE 2: Village Perimeter Forest (East/West/Rear) & South Bank Framing
-  // Targets: 230 cedars, 82 broadleaves, 105 shrubs, 35 mossy boulders
+  // ZONE 2: Dense Multi-Row Village Perimeter Forest & South-Bank Lawn Belts
+  // Targets: 390 cedars, 150 broadleaves, 190 shrubs, 40 mossy boulders
+  // Fills left/right south-bank lawns (|X| > 15, Z > 40), village outskirts,
+  // and E/W hillsides with 6-16m varied canopy heights while keeping central
+  // avenue X:[-12, +12], Bridge Street clearance & SLOT 1-5 100% unobstructed.
   // =========================================================================
 
   const samplePerimeterSpot = (preferSouth = false, isShrubOrBoulder = false) => {
@@ -1398,53 +1448,54 @@ export function createFoliage(scene, options = {}) {
     let x;
     let z;
 
-    if (preferSouth || r < 0.34) {
-      // South-bank foreground framing lawn (Z: [66, 148], strictly preserving X: [-12.5, +12.5] corridor!)
+    if (preferSouth || r < 0.42) {
+      // Dense left/right south-bank lawn forest belts (|X| > 15, Z: [65.5, 165], clear of central X:[-12,+12])
       const side = rng() < 0.5 ? -1 : 1;
-      const minAbsX = isShrubOrBoulder ? 14.0 : 16.8;
-      x = side * lerp(minAbsX, 145.0, Math.pow(rng(), 0.9));
-      z = lerp(66.5, 148.0, Math.pow(rng(), 0.92));
-    } else if (r < 0.67) {
-      // East forest belt (X: [110, 225])
-      x = lerp(110.0, 225.0, Math.pow(rng(), 0.95));
-      z = lerp(-46.0, 148.0, rng());
+      const minAbsX = isShrubOrBoulder ? 13.8 : 15.4;
+      // Bias slightly closer to the visible south lawn & flanking avenue (15..115m) before tapering out to 175m
+      x = side * lerp(minAbsX, 175.0, Math.pow(rng(), 1.15));
+      z = lerp(65.5, 162.0, Math.pow(rng(), 1.08));
+    } else if (r < 0.71) {
+      // East village outskirts & rolling hillsides (X: [104, 248], Z: [-48, 162])
+      x = lerp(104.0, 248.0, Math.pow(rng(), 0.92));
+      z = lerp(-48.0, 162.0, rng());
     } else {
-      // West forest belt (X: [-225, -110])
-      x = -lerp(110.0, 225.0, Math.pow(rng(), 0.95));
-      z = lerp(-46.0, 148.0, rng());
+      // West village outskirts & rolling hillsides (X: [-248, -104], Z: [-48, 162])
+      x = -lerp(104.0, 248.0, Math.pow(rng(), 0.92));
+      z = lerp(-48.0, 162.0, rng());
     }
 
-    // Stay clear of canal band (handled by Zone 4 bank vegetation)
-    if (z >= 40.5 && z <= 65.5) return null;
+    // Stay clear of canal water channel & inner stone promenades (handled by Zone 4 bank vegetation)
+    if (z >= 40.5 && z <= 65.2) return null;
     // Stay in front of forward-curving amphitheater cliff foot on outer flanks
     if (Math.abs(x) <= 194.0) {
       const flankFootZ = -51.6 + getAmphitheaterOffsetZ(x);
       if (z < flankFootZ + 3.8) return null;
     }
-    // Strictly preserve Bridge Street foreground clearance & south central sightline corridor
+    // Strictly preserve Bridge Street foreground clearance & south central sightline corridor (X: [-12, +12])
     if (isInBridgeStreetClearance(x, z)) return null;
-    if (isInSouthCentralCorridor(x, z, isShrubOrBoulder ? 13.6 : 16.4)) return null;
-    if (isNearRoadOrCanalOrPlaza(x, z, isShrubOrBoulder ? 1.8 : 3.2)) return null;
-    if (!isClearOfHouses(x, z, houseFootprints, isShrubOrBoulder ? 1.9 : 3.4)) return null;
+    if (isInSouthCentralCorridor(x, z, isShrubOrBoulder ? 13.4 : 15.2)) return null;
+    if (isNearRoadOrCanalOrPlaza(x, z, isShrubOrBoulder ? 1.8 : 2.9)) return null;
+    if (!isClearOfHouses(x, z, houseFootprints, isShrubOrBoulder ? 1.8 : 3.2)) return null;
 
     const surf = sampleSurfaceWithSlope(x, z, getGroundSurfaceHeight, 1.3);
-    if (!surf || surf.y < 0.6 || surf.slope > 0.95) return null;
+    if (!surf || surf.y < 0.6 || surf.slope > 0.98) return null;
     return { x, z, y: surf.minY };
   };
 
-  // 2A. Perimeter Cedars (230)
+  // 2A. Dense Perimeter & South-Bank Cedars (390, varied heights 6-16m)
   attempts = 0;
-  while (buckets.cedars.perimeter.length < 230 && attempts < 4500) {
+  while (buckets.cedars.perimeter.length < 390 && attempts < 7500) {
     attempts++;
-    const spot = samplePerimeterSpot(buckets.cedars.perimeter.length < 68, false);
+    const spot = samplePerimeterSpot(buckets.cedars.perimeter.length < 155, false);
     if (!spot) continue;
-    const minSpace = Math.abs(spot.x) > 155 || spot.z > 115 ? 5.6 : 4.5;
+    const minSpace = Math.abs(spot.x) > 165 || spot.z > 125 ? 4.8 : 3.85;
     if (treeGrid.isTooClose(spot.x, spot.z, minSpace)) continue;
 
-    // Taller stately forest cedars in outer belts, slightly tidier framing trees near south foreground
-    const isNearSouth = spot.z >= 66 && spot.z <= 96 && Math.abs(spot.x) < 42;
-    const sc = isNearSouth ? lerp(0.78, 1.05, rng()) : lerp(0.88, 1.42, rng());
-    const sy = sc * lerp(0.95, 1.24, rng());
+    // Varied natural woodland heights (6-16m on ~10.4m base cedar: sy ~0.62..1.54)
+    const isNearSouthAvenue = spot.z >= 65 && spot.z <= 98 && Math.abs(spot.x) < 38;
+    const sc = isNearSouthAvenue ? lerp(0.68, 1.12, rng()) : lerp(0.76, 1.44, rng());
+    const sy = clamp(sc * lerp(0.88, 1.24, rng()), 0.60, 1.54);
 
     buckets.cedars.perimeter.push(
       makeEntry(
@@ -1458,22 +1509,22 @@ export function createFoliage(scene, options = {}) {
         (rng() - 0.5) * 0.055,
         rng() * Math.PI * 2,
         (rng() - 0.5) * 0.055,
-        pickPaletteColor(PALETTES.cedarCanopy, rng, 0.045),
+        pickPaletteColor(PALETTES.cedarCanopy, rng, 0.048),
         pickPaletteColor(PALETTES.cedarTrunk, rng, 0.03)
       )
     );
-    treeGrid.insert(spot.x, spot.z, minSpace * 0.85);
+    treeGrid.insert(spot.x, spot.z, minSpace * 0.84);
   }
 
-  // 2B. Perimeter & South-Bank Framing Broadleaf Trees (82)
+  // 2B. Perimeter & South-Bank Framing Broadleaf Trees (150, varied 6-11m canopies)
   attempts = 0;
-  while (buckets.broadleaves.perimeter.length < 82 && attempts < 2200) {
+  while (buckets.broadleaves.perimeter.length < 150 && attempts < 4200) {
     attempts++;
-    const spot = samplePerimeterSpot(buckets.broadleaves.perimeter.length < 36, false);
+    const spot = samplePerimeterSpot(buckets.broadleaves.perimeter.length < 68, false);
     if (!spot) continue;
-    if (treeGrid.isTooClose(spot.x, spot.z, 4.8)) continue;
+    if (treeGrid.isTooClose(spot.x, spot.z, 4.1)) continue;
 
-    const sc = lerp(0.82, 1.24, rng());
+    const sc = lerp(0.84, 1.42, rng());
     buckets.broadleaves.perimeter.push(
       makeEntry(
         'perimeter',
@@ -1481,27 +1532,27 @@ export function createFoliage(scene, options = {}) {
         spot.y - 0.28,
         spot.z,
         sc,
-        sc * lerp(0.9, 1.12, rng()),
+        sc * lerp(0.92, 1.18, rng()),
         sc * lerp(0.92, 1.08, rng()),
         (rng() - 0.5) * 0.05,
         rng() * Math.PI * 2,
         (rng() - 0.5) * 0.05,
-        pickPaletteColor(PALETTES.broadleafCanopy, rng, 0.055),
+        pickPaletteColor(PALETTES.broadleafCanopy, rng, 0.062),
         pickPaletteColor(PALETTES.broadleafTrunk, rng, 0.03)
       )
     );
-    treeGrid.insert(spot.x, spot.z, 4.2);
+    treeGrid.insert(spot.x, spot.z, 3.65);
   }
 
-  // 2C. Perimeter Understory & South-Lawn Framing Shrubs (105)
+  // 2C. Perimeter Understory & South-Lawn Framing Shrubs (190)
   attempts = 0;
-  while (buckets.shrubs.perimeter.length < 105 && attempts < 2400) {
+  while (buckets.shrubs.perimeter.length < 190 && attempts < 4200) {
     attempts++;
-    const spot = samplePerimeterSpot(buckets.shrubs.perimeter.length < 44, true);
+    const spot = samplePerimeterSpot(buckets.shrubs.perimeter.length < 85, true);
     if (!spot) continue;
-    if (shrubGrid.isTooClose(spot.x, spot.z, 2.3)) continue;
+    if (shrubGrid.isTooClose(spot.x, spot.z, 2.05)) continue;
 
-    const sc = lerp(0.8, 1.55, rng());
+    const sc = lerp(0.82, 1.62, rng());
     buckets.shrubs.perimeter.push(
       makeEntry(
         'perimeter',
@@ -1509,22 +1560,22 @@ export function createFoliage(scene, options = {}) {
         spot.y - 0.12,
         spot.z,
         sc,
-        sc * lerp(0.76, 1.14, rng()),
-        sc * lerp(0.86, 1.14, rng()),
+        sc * lerp(0.76, 1.16, rng()),
+        sc * lerp(0.86, 1.16, rng()),
         (rng() - 0.5) * 0.1,
         rng() * Math.PI * 2,
         (rng() - 0.5) * 0.1,
-        pickPaletteColor(PALETTES.shrub, rng, 0.05)
+        pickPaletteColor(PALETTES.shrub, rng, 0.055)
       )
     );
-    shrubGrid.insert(spot.x, spot.z, 1.9);
+    shrubGrid.insert(spot.x, spot.z, 1.75);
   }
 
-  // 2D. Perimeter Forest Mossy Boulders (35)
+  // 2D. Perimeter Forest Mossy Boulders (40)
   attempts = 0;
-  while (buckets.boulders.perimeter.length < 35 && attempts < 1000) {
+  while (buckets.boulders.perimeter.length < 40 && attempts < 1100) {
     attempts++;
-    const spot = samplePerimeterSpot(buckets.boulders.perimeter.length < 14, true);
+    const spot = samplePerimeterSpot(buckets.boulders.perimeter.length < 18, true);
     if (!spot) continue;
     if (boulderGrid.isTooClose(spot.x, spot.z, 3.2)) continue;
 
@@ -1997,6 +2048,119 @@ export function createFoliage(scene, options = {}) {
     }),
   };
 
+  // ---------------------------------------------------------------------------
+  // Stage 5B: 1-draw-call Grounded Contact AO InstancedMesh
+  // Soft radial dark decals (opacity 0.30, depthWrite: false, +0.03m offset)
+  // beneath buildings, Hokage Tower base, dock mooring posts, and active ground trees.
+  // ---------------------------------------------------------------------------
+
+  const staticAOEntries = [];
+
+  // 1. Hokage Tower plinth base AO
+  staticAOEntries.push({
+    x: STAGE_ANCHORS.hokageTower.x,
+    y: STAGE_ANCHORS.plaza.y + 0.06,
+    z: STAGE_ANCHORS.hokageTower.z,
+    sx: 27.5,
+    sz: 27.5,
+    ry: 0,
+  });
+
+  // 2. All 112 village building footprints
+  for (let i = 0; i < houseFootprints.length; i++) {
+    const fp = houseFootprints[i];
+    const baseY = typeof fp.y === 'number' ? fp.y : getTerrainHeight(fp.x, fp.z);
+    staticAOEntries.push({
+      x: fp.x,
+      y: baseY + 0.035,
+      z: fp.z,
+      sx: (fp.width || 8.0) * 1.28,
+      sz: (fp.depth || 6.5) * 1.28,
+      ry: fp.rotY || 0,
+    });
+  }
+
+  // 3. All wooden canal dock mooring posts (resting on quay platforms at Y = 0.28m)
+  const dockPosts = getDockPostPositions();
+  for (let i = 0; i < dockPosts.length; i++) {
+    const dp = dockPosts[i];
+    staticAOEntries.push({
+      x: dp.x,
+      y: dp.y + 0.03,
+      z: dp.z,
+      sx: dp.radius * 2.1,
+      sz: dp.radius * 2.1,
+      ry: 0,
+    });
+  }
+
+  const maxAOCapacity = staticAOEntries.length + ordered.cedars.length + ordered.broadleaves.length;
+  const aoGeo = new THREE.PlaneGeometry(1, 1);
+  aoGeo.rotateX(-Math.PI / 2);
+  const aoMat = new THREE.MeshBasicMaterial({
+    map: contactAOMap,
+    color: '#ffffff',
+    transparent: true,
+    opacity: 0.30,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+  });
+  aoMat.name = 'GroundedContactAOMat';
+
+  const contactAOMesh = new THREE.InstancedMesh(aoGeo, aoMat, Math.max(1, maxAOCapacity));
+  contactAOMesh.name = 'GroundedContactAODecals';
+  contactAOMesh.castShadow = false;
+  contactAOMesh.receiveShadow = false;
+  contactAOMesh.frustumCulled = false;
+  contactAOMesh.renderOrder = 2;
+
+  // Write static building/tower/dock-post AO matrices once at the front of the buffer
+  for (let i = 0; i < staticAOEntries.length; i++) {
+    const e = staticAOEntries[i];
+    dummy.position.set(e.x, e.y, e.z);
+    dummy.rotation.set(0, e.ry, 0);
+    dummy.scale.set(e.sx, 1, e.sz);
+    dummy.updateMatrix();
+    contactAOMesh.setMatrixAt(i, dummy.matrix);
+  }
+  foliageGroup.add(contactAOMesh);
+
+  function syncContactAOWithQuality(cedarLimit, broadleafLimit) {
+    let cursor = staticAOEntries.length;
+
+    for (let i = 0; i < cedarLimit; i++) {
+      const it = ordered.cedars[i];
+      // Skip steep cliff-crest rock trees so flat horizontal discs never protrude off rock faces
+      if (it.zone === 'cliff') continue;
+      const groundY = getGroundSurfaceHeight(it.x, it.z);
+      if (groundY < 0.8) continue;
+      const rad = it.sx * 5.6;
+      dummy.position.set(it.x, groundY + 0.032, it.z);
+      dummy.rotation.set(0, it.ry, 0);
+      dummy.scale.set(rad, 1, rad);
+      dummy.updateMatrix();
+      contactAOMesh.setMatrixAt(cursor++, dummy.matrix);
+    }
+
+    for (let i = 0; i < broadleafLimit; i++) {
+      const it = ordered.broadleaves[i];
+      if (it.zone === 'cliff') continue;
+      const groundY = getGroundSurfaceHeight(it.x, it.z);
+      if (groundY < 0.8) continue;
+      const rad = it.sx * 5.4;
+      dummy.position.set(it.x, groundY + 0.032, it.z);
+      dummy.rotation.set(0, it.ry, 0);
+      dummy.scale.set(rad, 1, rad);
+      dummy.updateMatrix();
+      contactAOMesh.setMatrixAt(cursor++, dummy.matrix);
+    }
+
+    contactAOMesh.count = cursor;
+    contactAOMesh.instanceMatrix.needsUpdate = true;
+  }
+
   scene.add(foliageGroup);
 
   // ---------------------------------------------------------------------------
@@ -2044,6 +2208,7 @@ export function createFoliage(scene, options = {}) {
     meshes.shrubs.count = next.shrubs;
     meshes.reeds.count = next.reeds;
     meshes.boulders.count = next.boulders;
+    syncContactAOWithQuality(next.cedars, next.broadleaves);
   }
 
   setQuality(quality);
@@ -2083,7 +2248,8 @@ export function createFoliage(scene, options = {}) {
 
     return {
       quality: currentQuality,
-      drawCalls: 7,
+      drawCalls: 8,
+      contactAODecals: contactAOMesh.count,
       totalInstances,
       totalMeshInstances,
       species: { ...activeCounts },

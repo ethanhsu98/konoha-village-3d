@@ -25,6 +25,9 @@ export const LIGHTING_PRESETS = {
       midStop: 0.34,
       zenithStop: 0.88,
       celestialDir: null, // Align directly with sun light vector
+      cloudColor: '#FAF7F0',
+      cloudShade: '#B6C9DA',
+      cloudOpacity: 0.58,
     },
     sun: {
       color: '#FFE3B8',
@@ -35,7 +38,7 @@ export const LIGHTING_PRESETS = {
     hemisphere: {
       skyColor: '#B9CFE0',
       groundColor: '#8C775F',
-      intensity: 0.85,
+      intensity: 0.95,
     },
     backFill: {
       color: '#9CB8D4',
@@ -72,6 +75,9 @@ export const LIGHTING_PRESETS = {
       midStop: 0.16,
       zenithStop: 0.34,
       celestialDir: [-0.72, 0.14, -0.68], // Soft warm solar haze glowing left of the Hokage cliff
+      cloudColor: '#FFD09C',
+      cloudShade: '#AD6B7B',
+      cloudOpacity: 0.62,
     },
     sun: {
       color: '#FF9E57',
@@ -119,6 +125,9 @@ export const LIGHTING_PRESETS = {
       midStop: 0.36,
       zenithStop: 0.78,
       celestialDir: [-0.36, 0.31, -0.88], // Soft glowing moon disc visible high upper-left above cliff spires
+      cloudColor: '#5B78AD',
+      cloudShade: '#1B2A48',
+      cloudOpacity: 0.26,
     },
     sun: {
       // Cool silver-blue moonlight sculpting cliff spires, slabs & rooftops cleanly
@@ -172,8 +181,39 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
   uniform float uDiscIntensity;
   uniform float uMidStop;
   uniform float uZenithStop;
+  uniform vec3 uCloudColor;
+  uniform vec3 uCloudShade;
+  uniform float uCloudOpacity;
+  uniform float uTime;
 
   varying vec3 vWorldDir;
+
+  float cloudHash(vec2 p) {
+    return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+  }
+
+  float cloudNoise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    float a = cloudHash(i);
+    float b = cloudHash(i + vec2(1.0, 0.0));
+    float c = cloudHash(i + vec2(0.0, 1.0));
+    float d = cloudHash(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+  }
+
+  float cloudFbm(vec2 p) {
+    float v = 0.0;
+    float a = 0.5;
+    mat2 rot = mat2(0.80, 0.60, -0.60, 0.80);
+    for (int i = 0; i < 4; i++) {
+      v += a * cloudNoise(p);
+      p = rot * p * 2.03 + vec2(13.7, 9.2);
+      a *= 0.5;
+    }
+    return v;
+  }
 
   void main() {
     vec3 dir = normalize(vWorldDir);
@@ -192,13 +232,39 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
     }
 
     // Soft Mie solar/lunar scattering halo + crisp sun/moon disc
-    float sunDot = max(dot(dir, normalize(uSunDir)), 0.0);
+    vec3 sunDirN = normalize(uSunDir);
+    float sunDot = max(dot(dir, sunDirN), 0.0);
     float broadGlow = pow(sunDot, 2.8) * (uHaloStrength * 0.44);
     float mieHalo = pow(sunDot, uHaloExponent) * uHaloStrength;
     float sunCore = pow(sunDot, uDiscExponent) * uDiscIntensity;
     float horizonFade = smoothstep(-0.08, 0.06, elev);
 
     skyCol += uSunColor * (broadGlow + mieHalo + sunCore) * horizonFade;
+
+    // Subtle wispy procedural cirrus & soft cumulus clouds (zero external textures)
+    if (elev > 0.012 && uCloudOpacity > 0.005) {
+      vec2 drift = vec2(uTime * 0.0042, uTime * 0.0014);
+      vec2 skyPlane = dir.xz / (elev + 0.22);
+
+      // Soft billowing cumulus puffs + delicate stretched high-altitude cirrus streaks
+      float cumulusBase = cloudFbm(skyPlane * 0.56 + drift + vec2(2.4, -1.7));
+      float cumulusMask = smoothstep(0.42, 0.74, cumulusBase);
+
+      vec2 cirrusUV = vec2(skyPlane.x * 0.30, skyPlane.y * 1.08) + drift * 1.35 + vec2(-4.1, 3.3);
+      float cirrusBase = cloudFbm(cirrusUV);
+      float cirrusMask = smoothstep(0.46, 0.78, cirrusBase) * 0.65;
+
+      float cloudDensity = clamp(cumulusMask * 0.82 + cirrusMask * 0.56, 0.0, 1.0);
+      float elevFade = smoothstep(0.015, 0.14, elev) * (1.0 - smoothstep(0.84, 0.99, elev) * 0.30);
+
+      // Directional sun-lit rim & warm underside glow (peach-lit in Sunset, moonlit in Night)
+      float sunOffsetSample = cloudFbm(skyPlane * 0.56 + drift + vec2(2.4, -1.7) + sunDirN.xz * 0.16);
+      float litFactor = clamp(0.45 + (cumulusBase - sunOffsetSample) * 1.95 + pow(sunDot, 2.0) * 0.52, 0.0, 1.0);
+      vec3 cloudCol = mix(uCloudShade, uCloudColor, litFactor);
+      cloudCol += uSunColor * pow(sunDot, 3.6) * 0.26;
+
+      skyCol = mix(skyCol, cloudCol, cloudDensity * elevFade * uCloudOpacity);
+    }
 
     gl_FragColor = vec4(skyCol, 1.0);
   }
@@ -236,7 +302,7 @@ const STAR_FRAGMENT_SHADER = /* glsl */ `
   }
 `;
 
-function createSkyShaderMaterial(skyCfg, celestialDir) {
+function createSkyShaderMaterial(skyCfg, celestialDir, cloudScale = 1.0) {
   return new THREE.ShaderMaterial({
     vertexShader: SKY_VERTEX_SHADER,
     fragmentShader: SKY_FRAGMENT_SHADER,
@@ -253,6 +319,10 @@ function createSkyShaderMaterial(skyCfg, celestialDir) {
       uDiscIntensity: { value: skyCfg.discIntensity },
       uMidStop: { value: skyCfg.midStop },
       uZenithStop: { value: skyCfg.zenithStop },
+      uCloudColor: { value: new THREE.Color(skyCfg.cloudColor ?? '#FAF7F0') },
+      uCloudShade: { value: new THREE.Color(skyCfg.cloudShade ?? '#B6C9DA') },
+      uCloudOpacity: { value: (skyCfg.cloudOpacity ?? 0.4) * cloudScale },
+      uTime: { value: 0.0 },
     },
     side: THREE.BackSide,
     fog: false,
@@ -371,7 +441,7 @@ function bakeProceduralEnvironment(renderer, cfg) {
 
   const envScene = new THREE.Scene();
   const envGeo = new THREE.SphereGeometry(20, 24, 16);
-  const envMat = createSkyShaderMaterial(cfg.sky, resolveCelestialDirection(cfg));
+  const envMat = createSkyShaderMaterial(cfg.sky, resolveCelestialDirection(cfg), 0.55);
   const envDome = new THREE.Mesh(envGeo, envMat);
   envScene.add(envDome);
 
@@ -404,6 +474,9 @@ function createStateFromConfig(cfg) {
     discIntensity: cfg.sky.discIntensity ?? 0.55,
     midStop: cfg.sky.midStop ?? 0.34,
     zenithStop: cfg.sky.zenithStop ?? 0.88,
+    cloudColor: new THREE.Color(cfg.sky.cloudColor ?? '#FAF7F0'),
+    cloudShade: new THREE.Color(cfg.sky.cloudShade ?? '#B6C9DA'),
+    cloudOpacity: cfg.sky.cloudOpacity ?? 0.4,
     sunColor: new THREE.Color(cfg.sun.color),
     sunIntensity: cfg.sun.intensity,
     sunPosition: new THREE.Vector3(...cfg.sun.position),
@@ -441,6 +514,9 @@ function cloneState(s) {
     discIntensity: s.discIntensity,
     midStop: s.midStop,
     zenithStop: s.zenithStop,
+    cloudColor: s.cloudColor.clone(),
+    cloudShade: s.cloudShade.clone(),
+    cloudOpacity: s.cloudOpacity,
     sunColor: s.sunColor.clone(),
     sunIntensity: s.sunIntensity,
     sunPosition: s.sunPosition.clone(),
@@ -502,7 +578,7 @@ export function createLightingSystem(scene, renderer, options = {}) {
   const starfield = createStarfield();
   scene.add(starfield.points);
 
-  // 2. Key DirectionalLight (Sun / Moonlight) with widened shadow frustum
+  // 2. Key DirectionalLight (Sun / Moonlight) with widened shadow frustum & soft PCF edges
   const sunLight = new THREE.DirectionalLight(initialCfg.sun.color, initialCfg.sun.intensity);
   sunLight.name = 'SunKeyLight';
   sunLight.castShadow = true;
@@ -514,7 +590,7 @@ export function createLightingSystem(scene, renderer, options = {}) {
   sunLight.shadow.camera.bottom = -108;
   sunLight.shadow.bias = -0.00045;
   sunLight.shadow.normalBias = 0.045;
-  sunLight.shadow.radius = 2.0;
+  sunLight.shadow.radius = 3.8;
   scene.add(sunLight);
   scene.add(sunLight.target);
 
@@ -641,6 +717,9 @@ export function createLightingSystem(scene, renderer, options = {}) {
     skyMat.uniforms.uDiscIntensity.value = liveState.discIntensity;
     skyMat.uniforms.uMidStop.value = liveState.midStop;
     skyMat.uniforms.uZenithStop.value = liveState.zenithStop;
+    skyMat.uniforms.uCloudColor.value.copy(liveState.cloudColor);
+    skyMat.uniforms.uCloudShade.value.copy(liveState.cloudShade);
+    skyMat.uniforms.uCloudOpacity.value = liveState.cloudOpacity;
 
     sceneBgColor.copy(liveState.fogColor);
     sceneFog.color.copy(liveState.fogColor);
@@ -687,10 +766,11 @@ export function createLightingSystem(scene, renderer, options = {}) {
   }
 
   /**
-   * Advances any active lighting cross-fade and starfield twinkle animation.
+   * Advances any active lighting cross-fade, cloud drift, and starfield twinkle animation.
    * Returns true while a preset transition is active so dependent modules sync uniforms.
    */
   function update(now, elapsed = 0) {
+    skyMat.uniforms.uTime.value = elapsed;
     if (starfield.points.visible) {
       starfield.mat.uniforms.uTime.value = elapsed;
     }
@@ -715,6 +795,9 @@ export function createLightingSystem(scene, renderer, options = {}) {
     liveState.discIntensity = THREE.MathUtils.lerp(from.discIntensity, to.discIntensity, t);
     liveState.midStop = THREE.MathUtils.lerp(from.midStop, to.midStop, t);
     liveState.zenithStop = THREE.MathUtils.lerp(from.zenithStop, to.zenithStop, t);
+    liveState.cloudColor.copy(from.cloudColor).lerp(to.cloudColor, t);
+    liveState.cloudShade.copy(from.cloudShade).lerp(to.cloudShade, t);
+    liveState.cloudOpacity = THREE.MathUtils.lerp(from.cloudOpacity, to.cloudOpacity, t);
 
     liveState.sunColor.copy(from.sunColor).lerp(to.sunColor, t);
     liveState.sunIntensity = THREE.MathUtils.lerp(from.sunIntensity, to.sunIntensity, t);

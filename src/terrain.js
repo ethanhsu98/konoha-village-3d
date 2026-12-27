@@ -991,13 +991,13 @@ function buildRoadsAndPlaza() {
   plazaDisc.name = 'CentralPlaza';
   group.add(plazaDisc);
 
-  // Merge all 9 cobblestone road ribbons into 1 single draw call backed by Stage 4A `cobblestone_01` PBR maps
+  // Merge all 9 cobblestone road ribbons into 1 single draw call backed by Stage 4A/5B `cobblestone_01` PBR maps
   const roadMat = createPBRMaterial('cobblestone_01', {
     color: '#A9A093',
     roughness: 0.88,
     metalness: 0.02,
-    repeat: [1, 1], // Baked ribbon UVs handle world-scale tiling directly
-    normalScale: 0.9,
+    repeat: [1, 1], // Baked ribbon UVs handle world-scale tiling directly (~2x finer Walk Mode stones)
+    normalScale: 0.72,
     polygonOffset: true,
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -1,
@@ -1006,15 +1006,15 @@ function buildRoadsAndPlaza() {
 
   const batcher = new GeometryBatcher();
   const ribbons = [
-    [-4.5, 4.5, -8.0, 44.0, 4, 48, 2.5, 13.0],        // MainAvenueNorth
-    [-4.5, 4.5, 62.0, 95.0, 4, 24, 2.5, 8.2],         // MainAvenueSouth
-    [-96.0, 96.0, 10.0, 16.0, 64, 3, 48.0, 1.6],      // CrossStreet
-    [-60.75, -55.25, -14.0, 44.0, 2, 36, 1.6, 14.5],  // WestConnectorNorth
-    [-60.75, -55.25, 62.0, 90.0, 2, 16, 1.6, 7.0],    // WestConnectorSouth
-    [59.25, 64.75, -14.0, 44.0, 2, 36, 1.6, 14.5],    // EastConnectorNorth
-    [59.25, 64.75, 62.0, 90.0, 2, 16, 1.6, 7.0],      // EastConnectorSouth
-    [-115, 115, 41.4, 44.0, 40, 2, 56.0, 0.8],        // CanalPromenadeNorth
-    [-115, 115, 62.0, 64.6, 40, 2, 56.0, 0.8],        // CanalPromenadeSouth
+    [-4.5, 4.5, -8.0, 44.0, 4, 48, 5.0, 26.0],        // MainAvenueNorth (~2x denser stones)
+    [-4.5, 4.5, 62.0, 95.0, 4, 24, 5.0, 16.4],        // MainAvenueSouth (~2x denser stones)
+    [-96.0, 96.0, 10.0, 16.0, 64, 3, 96.0, 3.2],      // CrossStreet
+    [-60.75, -55.25, -14.0, 44.0, 2, 36, 3.2, 29.0],  // WestConnectorNorth
+    [-60.75, -55.25, 62.0, 90.0, 2, 16, 3.2, 14.0],   // WestConnectorSouth
+    [59.25, 64.75, -14.0, 44.0, 2, 36, 3.2, 29.0],    // EastConnectorNorth
+    [59.25, 64.75, 62.0, 90.0, 2, 16, 3.2, 14.0],     // EastConnectorSouth
+    [-115, 115, 41.4, 44.0, 40, 2, 112.0, 1.6],       // CanalPromenadeNorth
+    [-115, 115, 62.0, 64.6, 40, 2, 112.0, 1.6],       // CanalPromenadeSouth
   ];
 
   for (const [xMin, xMax, zMin, zMax, segX, segZ, repX, repY] of ribbons) {
