@@ -106,18 +106,18 @@ export const LIGHTING_PRESETS = {
     exposure: 1.15,
     nightFactor: 1.0,
     sky: {
-      // Deep midnight indigo zenith -> slate-navy mid-sky -> muted blue-grey horizon mist + soft upper-left moon
-      horizon: '#233554',
-      midSky: '#13203A',
-      zenith: '#060B1A',
+      // Lifted horizon haze (#1A2B4A) blending smoothly into midnight zenith (#091124) for crisp mountain separation
+      horizon: '#1A2B4A',
+      midSky: '#152440',
+      zenith: '#091124',
       ground: '#0B101C',
       sunColor: '#DDEBFF',
-      haloStrength: 0.32,
-      haloExponent: 22.0,
-      discExponent: 680.0,
-      discIntensity: 2.1,
-      midStop: 0.24,
-      zenithStop: 0.62,
+      haloStrength: 0.34,
+      haloExponent: 20.0,
+      discExponent: 660.0,
+      discIntensity: 2.2,
+      midStop: 0.36,
+      zenithStop: 0.78,
       celestialDir: [-0.36, 0.31, -0.88], // Soft glowing moon disc visible high upper-left above cliff spires
     },
     sun: {
@@ -138,10 +138,10 @@ export const LIGHTING_PRESETS = {
       position: [76, 48, -58],
     },
     fog: {
-      color: '#121C30',
-      density: 0.0020,
+      color: '#132038',
+      density: 0.0019,
     },
-    mountainTint: '#182236',
+    mountainTint: '#101829',
     waterShallowColor: '#0A1A26',
     waterDeepColor: '#06111B',
     waterGlintColor: '#B8D4FA',
@@ -214,10 +214,10 @@ const STAR_VERTEX_SHADER = /* glsl */ `
 
   void main() {
     vColor = aColor;
-    float twinkle = 0.62 + 0.38 * sin(uTime * 1.9 + aPhase);
+    float twinkle = 0.76 + 0.24 * sin(uTime * 1.9 + aPhase);
     vAlpha = twinkle;
     vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
-    gl_PointSize = clamp(aSize * (360.0 / max(1.0, -mvPos.z)), 1.2, 4.2);
+    gl_PointSize = clamp(aSize * (440.0 / max(1.0, -mvPos.z)), 1.6, 5.2);
     gl_Position = projectionMatrix * mvPos;
   }
 `;
@@ -231,8 +231,8 @@ const STAR_FRAGMENT_SHADER = /* glsl */ `
     vec2 uv = gl_PointCoord - 0.5;
     float r = length(uv) * 2.0;
     if (r > 1.0) discard;
-    float soft = pow(1.0 - r, 2.2);
-    gl_FragColor = vec4(vColor, soft * vAlpha * uOpacity);
+    float soft = pow(max(0.0, 1.0 - r), 1.65);
+    gl_FragColor = vec4(vColor * 1.25, soft * vAlpha * uOpacity);
   }
 `;
 

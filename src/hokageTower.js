@@ -184,8 +184,12 @@ export function createHokageTower(scene) {
   });
   plaqueRimMat.name = 'TowerPlaqueRim';
 
+  const plaqueFaceTex = makeFirePlaqueTexture(512);
   const plaqueFaceMat = new THREE.MeshStandardMaterial({
-    map: makeFirePlaqueTexture(512),
+    map: plaqueFaceTex,
+    emissive: '#FFCCAA',
+    emissiveMap: plaqueFaceTex,
+    emissiveIntensity: 0.0,
     roughness: 0.58,
     metalness: 0.04,
   });
@@ -567,5 +571,5 @@ export function createHokageTower(scene) {
   towerGroup.add(faceMesh);
 
   scene.add(towerGroup);
-  return { towerGroup, towerWindowMat: windowMat };
+  return { towerGroup, towerWindowMat: windowMat, plaqueFaceMat };
 }

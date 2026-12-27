@@ -27,6 +27,9 @@ import { createBridgesAndWaterfront } from './bridge.js';
 import { createCanalWater } from './water.js';
 import { createCliffStructures } from './cliffStructures.js';
 import { createVillage } from './village.js';
+import { createFoliage } from './foliage.js';
+import { AtmosphereSystem } from './atmosphere.js';
+import { WalkModeController } from './walkMode.js';
 
 // ---------------------------------------------------------------------------
 // Configuration constants (Camera presets preserved verbatim from Stage 3)
@@ -164,6 +167,7 @@ controls.maxPolarAngle = Math.max(
 camera.lookAt(controls.target);
 
 let activeTransition = null;
+let walkMode = null;
 
 function easeInOutCubic(t) {
   return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
@@ -171,6 +175,9 @@ function easeInOutCubic(t) {
 
 function goToPreset(presetKey, immediate = false) {
   if (!CAMERA_PRESETS[presetKey]) return;
+  if (walkMode && walkMode.isActive()) {
+    walkMode.exit({ restoreCamera: false, immediate: true });
+  }
   currentPresetKey = presetKey;
 
   const aspect = window.innerWidth / window.innerHeight;
@@ -202,11 +209,11 @@ controls.addEventListener('start', () => {
 });
 
 // ---------------------------------------------------------------------------
-// Build Stage 4A modular world assemblies
+// Build Stage 5 modular world assemblies
 // ---------------------------------------------------------------------------
 
 const { updateTerrain, syncTerrainLighting } = createTerrain(scene);
-const { towerGroup, towerWindowMat } = createHokageTower(scene);
+const { towerGroup, towerWindowMat, plaqueFaceMat } = createHokageTower(scene);
 const {
   updateBridgeAndWaterfront,
   lanternCoreMaterial,
@@ -233,15 +240,21 @@ const {
   streetHaloGroup,
   streetHaloMat,
 } = createVillage(scene);
+const foliage = createFoliage(scene, {
+  houseFootprints,
+  quality: initialQualityKey,
+});
+const atmosphere = new AtmosphereSystem(scene);
 createPlaceholders(scene);
 
-// Register Stage 4C emissive materials (day/sunset windows stay dark; warm amber-gold glow in Night)
+// Register Stage 4C/5 emissive materials (day/sunset windows & plaque stay natural; warm glow in Night)
 lighting.registerEmissiveMaterial(lanternEmissiveMat, { afternoon: 0.62, sunset: 1.55, night: 2.5 });
 lighting.registerEmissiveMaterial(lanternCoreMaterial, { afternoon: 0.65, sunset: 1.55, night: 2.4 });
 lighting.registerEmissiveMaterial(cliffLanternMat, { afternoon: 0.55, sunset: 1.35, night: 2.4 });
 lighting.registerEmissiveMaterial(villageWindowLitMat, { afternoon: 0.0, sunset: 0.0, night: 1.78 });
 lighting.registerEmissiveMaterial(villageWindowLitWarmMat, { afternoon: 0.0, sunset: 0.0, night: 2.15 });
 lighting.registerEmissiveMaterial(towerWindowMat, { afternoon: 0.0, sunset: 0.0, night: 1.95 });
+lighting.registerEmissiveMaterial(plaqueFaceMat, { afternoon: 0.0, sunset: 0.0, night: 0.2 });
 lighting.registerEmissiveMaterial(cliffWindowMat, { afternoon: 0.0, sunset: 0.0, night: 1.75 });
 lighting.registerEmissiveMaterial(ichirakuInteriorMat, { afternoon: 0.42, sunset: 0.72, night: 2.2 });
 lighting.registerEmissiveMaterial(ichirakuNorenMat, { afternoon: 0.0, sunset: 0.06, night: 0.45 });
@@ -469,6 +482,7 @@ scene.add(zoneOverlayGroup);
 const hudContainer = document.getElementById('hud-container');
 const hudToggle = document.getElementById('hud-toggle');
 const presetButtons = Array.from(document.querySelectorAll('[data-preset]'));
+const modeButtons = Array.from(document.querySelectorAll('[data-mode]'));
 const lightingButtons = Array.from(document.querySelectorAll('[data-lighting]'));
 const lightingBadgeEl = document.getElementById('stage-lighting-badge');
 const qualityButtons = Array.from(document.querySelectorAll('[data-quality]'));
@@ -480,6 +494,32 @@ if (zoneFootprintsLabel) {
 }
 const fpsEl = document.getElementById('fps-value');
 const drawCallsEl = document.getElementById('draw-calls-value');
+
+function syncModeButtons(isWalking) {
+  const modeKey = isWalking ? 'walk' : 'orbit';
+  for (const btn of modeButtons) {
+    btn.classList.toggle('is-active', btn.dataset.mode === modeKey);
+  }
+}
+
+walkMode = new WalkModeController({
+  camera,
+  controls,
+  domElement: renderer.domElement,
+  houseFootprints,
+  onModeChange: syncModeButtons,
+});
+
+function setNavigationMode(mode) {
+  if (mode === 'walk') {
+    activeTransition = null;
+    walkMode.enter();
+  } else if (walkMode.isActive()) {
+    walkMode.exit({ restoreCamera: true });
+  } else {
+    syncModeButtons(false);
+  }
+}
 
 function selectLightingPreset(presetId, duration = 600) {
   const cfg = LIGHTING_PRESETS[presetId];
@@ -504,6 +544,7 @@ function applyQuality(level) {
 
   lighting.setShadowMapSize(cfg.shadowSize);
   setProceduralTextureResolution(cfg.texRes, maxAnisotropy);
+  foliage.setQuality(level);
 
   for (const btn of qualityButtons) {
     btn.classList.toggle('is-active', btn.dataset.quality === level);
@@ -528,6 +569,12 @@ for (const btn of presetButtons) {
     const key = btn.dataset.preset;
     setActivePresetButton(key);
     goToPreset(key, false);
+  });
+}
+
+for (const btn of modeButtons) {
+  btn.addEventListener('click', () => {
+    setNavigationMode(btn.dataset.mode);
   });
 }
 
@@ -568,32 +615,38 @@ let lastTelemetryTime = performance.now();
 function animate(now) {
   requestAnimationFrame(animate);
 
-  const elapsed = clock.getElapsedTime();
+  const dt = Math.min(clock.getDelta(), 0.05);
+  const elapsed = clock.elapsedTime;
 
-  if (activeTransition) {
-    const progress = THREE.MathUtils.clamp(
-      (now - activeTransition.startTime) / activeTransition.duration,
-      0,
-      1
-    );
-    const eased = easeInOutCubic(progress);
-
-    camera.position.lerpVectors(activeTransition.startPos, activeTransition.endPos, eased);
-    controls.target.lerpVectors(activeTransition.startTarget, activeTransition.endTarget, eased);
-    camera.lookAt(controls.target);
-
-    if (progress >= 1) {
-      controls.maxPolarAngle = Math.max(BASE_MAX_POLAR, activeTransition.endPhi + 0.002);
-      activeTransition = null;
-    }
+  if (walkMode.isActive()) {
+    walkMode.update(dt);
   } else {
-    controls.update();
-    if (controls.maxPolarAngle > BASE_MAX_POLAR) {
-      const currentPhi = controls.getPolarAngle();
-      if (currentPhi <= BASE_MAX_POLAR) {
-        controls.maxPolarAngle = BASE_MAX_POLAR;
-      } else {
-        controls.maxPolarAngle = Math.min(controls.maxPolarAngle, currentPhi + 0.002);
+    walkMode.update(dt);
+    if (activeTransition) {
+      const progress = THREE.MathUtils.clamp(
+        (now - activeTransition.startTime) / activeTransition.duration,
+        0,
+        1
+      );
+      const eased = easeInOutCubic(progress);
+
+      camera.position.lerpVectors(activeTransition.startPos, activeTransition.endPos, eased);
+      controls.target.lerpVectors(activeTransition.startTarget, activeTransition.endTarget, eased);
+      camera.lookAt(controls.target);
+
+      if (progress >= 1) {
+        controls.maxPolarAngle = Math.max(BASE_MAX_POLAR, activeTransition.endPhi + 0.002);
+        activeTransition = null;
+      }
+    } else {
+      controls.update();
+      if (controls.maxPolarAngle > BASE_MAX_POLAR) {
+        const currentPhi = controls.getPolarAngle();
+        if (currentPhi <= BASE_MAX_POLAR) {
+          controls.maxPolarAngle = BASE_MAX_POLAR;
+        } else {
+          controls.maxPolarAngle = Math.min(controls.maxPolarAngle, currentPhi + 0.002);
+        }
       }
     }
   }
@@ -606,6 +659,8 @@ function animate(now) {
   updateTerrain(elapsed);
   updateWater(elapsed);
   updateBridgeAndWaterfront(elapsed);
+  foliage.updateFoliage(elapsed);
+  atmosphere.update(dt, elapsed, lighting.currentPreset);
 
   renderer.render(scene, camera);
 
@@ -624,7 +679,7 @@ function animate(now) {
 
 requestAnimationFrame(animate);
 
-// Expose clean hook object for Stage 2B Hokage swaps, Stage 4B/4C lighting presets & PBR hydration
+// Expose clean hook object for Stage 2B Hokage swaps, Stage 4/5 systems & PBR hydration
 window.konohaStage1 = {
   scene,
   camera,
@@ -639,6 +694,10 @@ window.konohaStage1 = {
   PBR_SLOTS,
   villageRoot,
   waterGroup,
+  foliage,
+  atmosphere,
+  walkMode,
+  setNavigationMode,
   houseFootprints,
   buildingCount,
   towerGroup,
