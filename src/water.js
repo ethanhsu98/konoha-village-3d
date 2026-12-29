@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { STAGE_ANCHORS } from './terrain.js';
+import { STAGE_ANCHORS, getOuterCanalProfile } from './terrain.js';
 
 // ---------------------------------------------------------------------------
 // Seamless Periodic Cross-Wise / Gently Isotropic Liquid Ripple Normal Maps
@@ -301,7 +301,7 @@ export function createCanalWater(scene, options = {}) {
   const waterGroup = new THREE.Group();
   waterGroup.name = 'CanalWaterSystem';
 
-  const fullLength = 490;
+  const fullLength = 516;
   const canalWidth = STAGE_ANCHORS.canal.zMax - STAGE_ANCHORS.canal.zMin; // 18m
   const canalCenterZ = (STAGE_ANCHORS.canal.zMin + STAGE_ANCHORS.canal.zMax) * 0.5; // 53m
 
@@ -320,7 +320,19 @@ export function createCanalWater(scene, options = {}) {
   });
   waterMat.name = 'CanalWaterPrimary';
 
-  const waterGeo = new THREE.PlaneGeometry(fullLength, canalWidth, 64, 8);
+  const waterGeo = new THREE.PlaneGeometry(fullLength, canalWidth, 88, 8);
+  // Gently bend & narrow outer canal ends (|x| > 148) to follow the wooded valley bend cleanly
+  const wPos = waterGeo.attributes.position;
+  for (let i = 0; i < wPos.count; i++) {
+    const vx = wPos.getX(i);
+    const vy = wPos.getY(i);
+    const prof = getOuterCanalProfile(vx);
+    const widthScale = prof.halfWidth / 9.0;
+    const zOffset = prof.centerZ - canalCenterZ;
+    wPos.setY(i, vy * widthScale - zOffset);
+  }
+  waterGeo.computeVertexNormals();
+
   const waterMesh = new THREE.Mesh(waterGeo, waterMat);
   waterMesh.rotation.x = -Math.PI / 2;
   waterMesh.position.set(0, STAGE_ANCHORS.canal.waterY, canalCenterZ);

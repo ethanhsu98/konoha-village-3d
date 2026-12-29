@@ -25,9 +25,9 @@ export const LIGHTING_PRESETS = {
       midStop: 0.34,
       zenithStop: 0.88,
       celestialDir: null, // Align directly with sun light vector
-      cloudColor: '#FAF7F0',
-      cloudShade: '#B6C9DA',
-      cloudOpacity: 0.58,
+      cloudColor: '#FFFDF7',
+      cloudShade: '#AFC4D9',
+      cloudOpacity: 0.72,
     },
     sun: {
       color: '#FFE3B8',
@@ -75,9 +75,9 @@ export const LIGHTING_PRESETS = {
       midStop: 0.16,
       zenithStop: 0.34,
       celestialDir: [-0.72, 0.14, -0.68], // Soft warm solar haze glowing left of the Hokage cliff
-      cloudColor: '#FFD09C',
-      cloudShade: '#AD6B7B',
-      cloudOpacity: 0.62,
+      cloudColor: '#FFD8A2',
+      cloudShade: '#9B5F74',
+      cloudOpacity: 0.74,
     },
     sun: {
       color: '#FF9E57',
@@ -125,32 +125,34 @@ export const LIGHTING_PRESETS = {
       midStop: 0.36,
       zenithStop: 0.78,
       celestialDir: [-0.36, 0.31, -0.88], // Soft glowing moon disc visible high upper-left above cliff spires
-      cloudColor: '#5B78AD',
-      cloudShade: '#1B2A48',
-      cloudOpacity: 0.26,
+      cloudColor: '#6D8BC2',
+      cloudShade: '#1D2E4F',
+      cloudOpacity: 0.36,
     },
     sun: {
       // Cool silver-blue moonlight sculpting cliff spires, slabs & rooftops cleanly
       color: '#95B9F0',
-      intensity: 1.15,
+      intensity: 1.2,
       position: [-84, 88, 62],
       target: [0, 12, -8],
     },
     hemisphere: {
-      skyColor: '#2B4068',
-      groundColor: '#191722',
-      intensity: 0.42,
+      // Stage 5C: Slight ambient lift (+0.20) so high side-angle Night overviews keep legible trees & banks
+      skyColor: '#36507D',
+      groundColor: '#232635',
+      intensity: 0.62,
     },
     backFill: {
-      color: '#5B7AB5',
-      intensity: 0.25,
-      position: [76, 48, -58],
+      // Subtle moonlight silver rim (#6E8FC4) sculpting outer-bank silhouettes without washing out Hero Aerial glow
+      color: '#6E8FC4',
+      intensity: 0.44,
+      position: [86, 54, -62],
     },
     fog: {
       color: '#132038',
       density: 0.0019,
     },
-    mountainTint: '#101829',
+    mountainTint: '#17233B',
     waterShallowColor: '#0A1A26',
     waterDeepColor: '#06111B',
     waterGlintColor: '#B8D4FA',
@@ -244,24 +246,24 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
     // Subtle wispy procedural cirrus & soft cumulus clouds (zero external textures)
     if (elev > 0.012 && uCloudOpacity > 0.005) {
       vec2 drift = vec2(uTime * 0.0042, uTime * 0.0014);
-      vec2 skyPlane = dir.xz / (elev + 0.22);
+      vec2 skyPlane = dir.xz / (elev + 0.20);
 
       // Soft billowing cumulus puffs + delicate stretched high-altitude cirrus streaks
-      float cumulusBase = cloudFbm(skyPlane * 0.56 + drift + vec2(2.4, -1.7));
-      float cumulusMask = smoothstep(0.42, 0.74, cumulusBase);
+      float cumulusBase = cloudFbm(skyPlane * 0.54 + drift + vec2(2.4, -1.7));
+      float cumulusMask = smoothstep(0.40, 0.70, cumulusBase);
 
-      vec2 cirrusUV = vec2(skyPlane.x * 0.30, skyPlane.y * 1.08) + drift * 1.35 + vec2(-4.1, 3.3);
+      vec2 cirrusUV = vec2(skyPlane.x * 0.28, skyPlane.y * 1.05) + drift * 1.35 + vec2(-4.1, 3.3);
       float cirrusBase = cloudFbm(cirrusUV);
-      float cirrusMask = smoothstep(0.46, 0.78, cirrusBase) * 0.65;
+      float cirrusMask = smoothstep(0.44, 0.72, cirrusBase) * 0.72;
 
-      float cloudDensity = clamp(cumulusMask * 0.82 + cirrusMask * 0.56, 0.0, 1.0);
-      float elevFade = smoothstep(0.015, 0.14, elev) * (1.0 - smoothstep(0.84, 0.99, elev) * 0.30);
+      float cloudDensity = clamp(cumulusMask * 0.86 + cirrusMask * 0.60, 0.0, 1.0);
+      float elevFade = smoothstep(0.015, 0.11, elev) * (1.0 - smoothstep(0.84, 0.99, elev) * 0.28);
 
-      // Directional sun-lit rim & warm underside glow (peach-lit in Sunset, moonlit in Night)
-      float sunOffsetSample = cloudFbm(skyPlane * 0.56 + drift + vec2(2.4, -1.7) + sunDirN.xz * 0.16);
-      float litFactor = clamp(0.45 + (cumulusBase - sunOffsetSample) * 1.95 + pow(sunDot, 2.0) * 0.52, 0.0, 1.0);
-      vec3 cloudCol = mix(uCloudShade, uCloudColor, litFactor);
-      cloudCol += uSunColor * pow(sunDot, 3.6) * 0.26;
+      // Directional sun-lit rim & warm underside glow (cream-white Afternoon, peach-gold Sunset, silver-blue Night)
+      float sunOffsetSample = cloudFbm(skyPlane * 0.54 + drift + vec2(2.4, -1.7) + sunDirN.xz * 0.18);
+      float litFactor = clamp(0.48 + (cumulusBase - sunOffsetSample) * 2.15 + pow(sunDot, 1.9) * 0.55, 0.0, 1.0);
+      vec3 cloudCol = mix(uCloudShade, uCloudColor, smoothstep(0.16, 0.86, litFactor));
+      cloudCol += uSunColor * pow(sunDot, 3.4) * 0.28;
 
       skyCol = mix(skyCol, cloudCol, cloudDensity * elevFade * uCloudOpacity);
     }

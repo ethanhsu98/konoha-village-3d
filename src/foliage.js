@@ -7,6 +7,7 @@ import {
   STAGE_ANCHORS,
   getTerrainHeight,
   getCliffSurfaceZ,
+  getOuterCanalProfile,
   isCanal,
   isRoadOrPlaza,
 } from './terrain.js';
@@ -171,8 +172,14 @@ function getOuterTerrainHeight(x, z) {
   const flushOffset = lerp(-0.22, 0.0, smoothstep(0.0, 4.0, outDist));
   const hillRise = smoothstep(10.0, 165.0, outDist);
 
-  const inCanalBand = smoothBox(z, 44.6, 61.4, 2.2);
-  const canalOuterFade = 1.0 - smoothstep(205.0, 265.0, Math.abs(x));
+  const canalProf = getOuterCanalProfile(x);
+  const inCanalBand = smoothBox(
+    z,
+    canalProf.centerZ - canalProf.halfWidth + 0.55,
+    canalProf.centerZ + canalProf.halfWidth - 0.55,
+    2.3
+  );
+  const canalOuterFade = 1.0 - smoothstep(232.0, 272.0, Math.abs(x));
   const canalMask = inCanalBand * canalOuterFade;
 
   const roll =
@@ -181,7 +188,7 @@ function getOuterTerrainHeight(x, z) {
 
   let y = perimeterY + flushOffset + hillRise * roll * (1.0 - canalMask);
   if (canalMask > 0.001) {
-    const troughY = Math.abs(x) <= 142.0 ? -2.2 : -1.65;
+    const troughY = Math.abs(x) <= 142.0 ? -2.2 : lerp(-1.65, -0.95, canalProf.bendT);
     y = lerp(y, troughY, canalMask);
   }
   return y;
@@ -940,6 +947,12 @@ function isInSouthCentralCorridor(x, z, halfWidth) {
   return z >= 62.0 && Math.abs(x) < halfWidth;
 }
 
+function isInOuterCurvedCanal(x, z, margin = 2.6) {
+  if (Math.abs(x) > 266.0) return false;
+  const prof = getOuterCanalProfile(x);
+  return Math.abs(z - prof.centerZ) <= prof.halfWidth + margin;
+}
+
 function isNearRoadOrCanalOrPlaza(x, z, radius = 1.6) {
   const offsets = [
     [0, 0],
@@ -952,7 +965,24 @@ function isNearRoadOrCanalOrPlaza(x, z, radius = 1.6) {
   for (const [ox, oz] of offsets) {
     const px = x + ox;
     const pz = z + oz;
-    if (isCanal(px, pz) || isRoadOrPlaza(px, pz)) return true;
+    if (isCanal(px, pz) || isInOuterCurvedCanal(px, pz, 1.8)) return true;
+
+    // On the south bank beyond z > 72, side connector strips have transitioned into narrow winding dirt footpaths,
+    // so only block the paved bridgehead aprons & a narrow winding footpath center (allowing woodland to hug the trails!)
+    if (pz > 72.2 && Math.abs(px) > 12.0) {
+      // Keep narrow winding footpaths themselves passable while letting flanking trees & shrubs close in
+      const t = clamp((pz - 68.2) / 28.3, 0, 1);
+      const env = smoothstep(0.08, 0.42, t);
+      const westPathX = -58.0 + (Math.sin(t * Math.PI * 1.15) * -3.2 + t * t * -6.2) * env;
+      const eastPathX = 62.0 + (Math.sin(t * Math.PI * 1.2) * 3.1 + t * t * 6.0) * env;
+      const trailClear = lerp(2.2, 0.9, t);
+      if (pz <= 95.0 && (Math.abs(px - westPathX) < trailClear || Math.abs(px - eastPathX) < trailClear)) {
+        return true;
+      }
+      continue;
+    }
+
+    if (isRoadOrPlaza(px, pz)) return true;
     // Extra central plaza apron around Hokage Tower
     if (Math.hypot(px - STAGE_ANCHORS.plaza.x, pz - STAGE_ANCHORS.plaza.z) <= 19.8 + radius * 0.5) {
       return true;
@@ -1034,8 +1064,8 @@ function pickPaletteColor(palette, rng, jitter = 0.04) {
 // ---------------------------------------------------------------------------
 
 const QUALITY_FRACTIONS = Object.freeze({
-  low: 0.38,
-  medium: 0.68,
+  low: 0.44,
+  medium: 0.72,
   high: 1.0,
 });
 
@@ -1168,13 +1198,13 @@ export function createFoliage(scene, options = {}) {
   });
   boulderMat.name = 'MossyBoulderMat';
 
-  // Calibrated natural palettes (including warm sunlit / olive / sage broadleaf variation)
+  // Calibrated natural palettes (Stage 5C softer, brighter sunlit olive/sage Konoha woodland balance)
   const PALETTES = {
     cedarTrunk: ['#4A382B', '#443327', '#513E30'],
-    cedarCanopy: ['#2E4E34', '#345738', '#3B603C', '#436941', '#315437'],
+    cedarCanopy: ['#35583A', '#3C6240', '#446B45', '#4C734B', '#395E3E'],
     broadleafTrunk: ['#584231', '#513D2D', '#604836'],
-    broadleafCanopy: ['#517B3E', '#5D8642', '#6C9249', '#577A4A', '#738F4B', '#4B723E', '#63834B'],
-    shrub: ['#416637', '#4A703B', '#547840', '#5E8045', '#4B6E41'],
+    broadleafCanopy: ['#4C753B', '#557E40', '#5E8744', '#6A9149', '#5A8147', '#668C4B', '#527B41'],
+    shrub: ['#4C753B', '#547D40', '#5D8645', '#678E49', '#577E46'],
     reed: ['#4F703E', '#5A7941', '#668245', '#728A48'],
     boulder: ['#5B6059', '#555C54', '#61675D', '#586255', '#656A61'],
   };
@@ -1436,11 +1466,10 @@ export function createFoliage(scene, options = {}) {
   }
 
   // =========================================================================
-  // ZONE 2: Dense Multi-Row Village Perimeter Forest & South-Bank Lawn Belts
-  // Targets: 390 cedars, 150 broadleaves, 190 shrubs, 40 mossy boulders
-  // Fills left/right south-bank lawns (|X| > 15, Z > 40), village outskirts,
-  // and E/W hillsides with 6-16m varied canopy heights while keeping central
-  // avenue X:[-12, +12], Bridge Street clearance & SLOT 1-5 100% unobstructed.
+  // ZONE 2: Lush Mixed Woodland Forest Bowl (South-Bank Lawns, Outer Flanks & Hillsides)
+  // Stage 5C: +70-85% denser mixed woodland with higher olive/sage broadleaf & mid-height
+  // shrub ratio so bare flat grass fills into a bright, soft Konoha forest bowl.
+  // Targets: 430 broadleaves, 450 cedars, 440 shrubs, 55 boulders (keeping X:[-12,+12] & SLOT 1-5 clear).
   // =========================================================================
 
   const samplePerimeterSpot = (preferSouth = false, isShrubOrBoulder = false) => {
@@ -1448,53 +1477,84 @@ export function createFoliage(scene, options = {}) {
     let x;
     let z;
 
-    if (preferSouth || r < 0.42) {
-      // Dense left/right south-bank lawn forest belts (|X| > 15, Z: [65.5, 165], clear of central X:[-12,+12])
+    if (preferSouth || r < 0.48) {
+      // Dense left/right south-bank framing lawns (|X| > 15, Z: [64.8, 178], strictly clear of X:[-12,+12])
       const side = rng() < 0.5 ? -1 : 1;
-      const minAbsX = isShrubOrBoulder ? 13.8 : 15.4;
-      // Bias slightly closer to the visible south lawn & flanking avenue (15..115m) before tapering out to 175m
-      x = side * lerp(minAbsX, 175.0, Math.pow(rng(), 1.15));
-      z = lerp(65.5, 162.0, Math.pow(rng(), 1.08));
-    } else if (r < 0.71) {
-      // East village outskirts & rolling hillsides (X: [104, 248], Z: [-48, 162])
-      x = lerp(104.0, 248.0, Math.pow(rng(), 0.92));
-      z = lerp(-48.0, 162.0, rng());
+      const minAbsX = isShrubOrBoulder ? 13.5 : 15.2;
+      x = side * lerp(minAbsX, 185.0, Math.pow(rng(), 1.12));
+      z = lerp(64.8, 176.0, Math.pow(rng(), 1.06));
+    } else if (r < 0.74) {
+      // East village outskirts & rolling lower hillside skirt (X: [98, 255], Z: [-50, 176])
+      x = lerp(98.0, 255.0, Math.pow(rng(), 0.90));
+      z = lerp(-50.0, 176.0, rng());
     } else {
-      // West village outskirts & rolling hillsides (X: [-248, -104], Z: [-48, 162])
-      x = -lerp(104.0, 248.0, Math.pow(rng(), 0.92));
-      z = lerp(-48.0, 162.0, rng());
+      // West village outskirts & rolling lower hillside skirt (X: [-255, -98], Z: [-50, 176])
+      x = -lerp(98.0, 255.0, Math.pow(rng(), 0.90));
+      z = lerp(-50.0, 176.0, rng());
     }
 
-    // Stay clear of canal water channel & inner stone promenades (handled by Zone 4 bank vegetation)
-    if (z >= 40.5 && z <= 65.2) return null;
+    // Stay clear of curved outer canal channel & inner stone promenades (handled by Zone 4 bank vegetation)
+    if (isInOuterCurvedCanal(x, z, isShrubOrBoulder ? 2.2 : 3.2)) return null;
+    if (Math.abs(x) <= 146.0 && z >= 40.5 && z <= 65.0) return null;
     // Stay in front of forward-curving amphitheater cliff foot on outer flanks
     if (Math.abs(x) <= 194.0) {
       const flankFootZ = -51.6 + getAmphitheaterOffsetZ(x);
-      if (z < flankFootZ + 3.8) return null;
+      if (z < flankFootZ + 3.6) return null;
     }
     // Strictly preserve Bridge Street foreground clearance & south central sightline corridor (X: [-12, +12])
     if (isInBridgeStreetClearance(x, z)) return null;
-    if (isInSouthCentralCorridor(x, z, isShrubOrBoulder ? 13.4 : 15.2)) return null;
-    if (isNearRoadOrCanalOrPlaza(x, z, isShrubOrBoulder ? 1.8 : 2.9)) return null;
-    if (!isClearOfHouses(x, z, houseFootprints, isShrubOrBoulder ? 1.8 : 3.2)) return null;
+    if (isInSouthCentralCorridor(x, z, isShrubOrBoulder ? 13.2 : 15.0)) return null;
+    if (isNearRoadOrCanalOrPlaza(x, z, isShrubOrBoulder ? 1.65 : 2.75)) return null;
+    if (!isClearOfHouses(x, z, houseFootprints, isShrubOrBoulder ? 1.7 : 3.0)) return null;
 
     const surf = sampleSurfaceWithSlope(x, z, getGroundSurfaceHeight, 1.3);
-    if (!surf || surf.y < 0.6 || surf.slope > 0.98) return null;
+    if (!surf || surf.y < 0.6 || surf.slope > 1.02) return null;
     return { x, z, y: surf.minY };
   };
 
-  // 2A. Dense Perimeter & South-Bank Cedars (390, varied heights 6-16m)
+  // 2A. Dense Sunlit Olive/Sage Broadleaf Trees placed FIRST so they dominate south-bank & flank canopies (430)
   attempts = 0;
-  while (buckets.cedars.perimeter.length < 390 && attempts < 7500) {
+  while (buckets.broadleaves.perimeter.length < 430 && attempts < 11000) {
+    attempts++;
+    const spot = samplePerimeterSpot(buckets.broadleaves.perimeter.length < 235, false);
+    if (!spot) continue;
+    const minSpace = Math.abs(spot.x) > 165 || spot.z > 130 ? 4.1 : 3.35;
+    if (treeGrid.isTooClose(spot.x, spot.z, minSpace)) continue;
+
+    // Rich billowing canopy heights (6-13m) filling south-bank lawns & outer village flanks softly
+    const isNearSouthAvenue = spot.z >= 64 && spot.z <= 102 && Math.abs(spot.x) < 42;
+    const sc = isNearSouthAvenue ? lerp(0.86, 1.34, rng()) : lerp(0.92, 1.54, rng());
+    buckets.broadleaves.perimeter.push(
+      makeEntry(
+        'perimeter',
+        spot.x,
+        spot.y - 0.28,
+        spot.z,
+        sc,
+        sc * lerp(0.92, 1.22, rng()),
+        sc * lerp(0.92, 1.08, rng()),
+        (rng() - 0.5) * 0.055,
+        rng() * Math.PI * 2,
+        (rng() - 0.5) * 0.055,
+        pickPaletteColor(PALETTES.broadleafCanopy, rng, 0.065),
+        pickPaletteColor(PALETTES.broadleafTrunk, rng, 0.03)
+      )
+    );
+    treeGrid.insert(spot.x, spot.z, minSpace * 0.82);
+  }
+
+  // 2B. Mixed Perimeter & Hillside Cedars weaving vertical accents among broadleaves (450)
+  attempts = 0;
+  while (buckets.cedars.perimeter.length < 450 && attempts < 11000) {
     attempts++;
     const spot = samplePerimeterSpot(buckets.cedars.perimeter.length < 155, false);
     if (!spot) continue;
-    const minSpace = Math.abs(spot.x) > 165 || spot.z > 125 ? 4.8 : 3.85;
+    const minSpace = Math.abs(spot.x) > 165 || spot.z > 130 ? 4.3 : 3.45;
     if (treeGrid.isTooClose(spot.x, spot.z, minSpace)) continue;
 
-    // Varied natural woodland heights (6-16m on ~10.4m base cedar: sy ~0.62..1.54)
-    const isNearSouthAvenue = spot.z >= 65 && spot.z <= 98 && Math.abs(spot.x) < 38;
-    const sc = isNearSouthAvenue ? lerp(0.68, 1.12, rng()) : lerp(0.76, 1.44, rng());
+    // Varied natural woodland heights (6-16m on ~10.4m base cedar: sy ~0.60..1.54)
+    const isNearSouthAvenue = spot.z >= 64 && spot.z <= 98 && Math.abs(spot.x) < 38;
+    const sc = isNearSouthAvenue ? lerp(0.66, 1.08, rng()) : lerp(0.76, 1.44, rng());
     const sy = clamp(sc * lerp(0.88, 1.24, rng()), 0.60, 1.54);
 
     buckets.cedars.perimeter.push(
@@ -1509,77 +1569,49 @@ export function createFoliage(scene, options = {}) {
         (rng() - 0.5) * 0.055,
         rng() * Math.PI * 2,
         (rng() - 0.5) * 0.055,
-        pickPaletteColor(PALETTES.cedarCanopy, rng, 0.048),
+        pickPaletteColor(PALETTES.cedarCanopy, rng, 0.05),
         pickPaletteColor(PALETTES.cedarTrunk, rng, 0.03)
       )
     );
-    treeGrid.insert(spot.x, spot.z, minSpace * 0.84);
+    treeGrid.insert(spot.x, spot.z, minSpace * 0.82);
   }
 
-  // 2B. Perimeter & South-Bank Framing Broadleaf Trees (150, varied 6-11m canopies)
+  // 2C. Lush Mid-Height Understory & Footpath-Flanking Shrubs (440, filling open grass patches)
   attempts = 0;
-  while (buckets.broadleaves.perimeter.length < 150 && attempts < 4200) {
+  while (buckets.shrubs.perimeter.length < 440 && attempts < 9500) {
     attempts++;
-    const spot = samplePerimeterSpot(buckets.broadleaves.perimeter.length < 68, false);
+    const spot = samplePerimeterSpot(buckets.shrubs.perimeter.length < 235, true);
     if (!spot) continue;
-    if (treeGrid.isTooClose(spot.x, spot.z, 4.1)) continue;
+    if (shrubGrid.isTooClose(spot.x, spot.z, 1.75)) continue;
 
-    const sc = lerp(0.84, 1.42, rng());
-    buckets.broadleaves.perimeter.push(
-      makeEntry(
-        'perimeter',
-        spot.x,
-        spot.y - 0.28,
-        spot.z,
-        sc,
-        sc * lerp(0.92, 1.18, rng()),
-        sc * lerp(0.92, 1.08, rng()),
-        (rng() - 0.5) * 0.05,
-        rng() * Math.PI * 2,
-        (rng() - 0.5) * 0.05,
-        pickPaletteColor(PALETTES.broadleafCanopy, rng, 0.062),
-        pickPaletteColor(PALETTES.broadleafTrunk, rng, 0.03)
-      )
-    );
-    treeGrid.insert(spot.x, spot.z, 3.65);
-  }
-
-  // 2C. Perimeter Understory & South-Lawn Framing Shrubs (190)
-  attempts = 0;
-  while (buckets.shrubs.perimeter.length < 190 && attempts < 4200) {
-    attempts++;
-    const spot = samplePerimeterSpot(buckets.shrubs.perimeter.length < 85, true);
-    if (!spot) continue;
-    if (shrubGrid.isTooClose(spot.x, spot.z, 2.05)) continue;
-
-    const sc = lerp(0.82, 1.62, rng());
+    const sc = lerp(0.95, 1.95, rng());
     buckets.shrubs.perimeter.push(
       makeEntry(
         'perimeter',
         spot.x,
-        spot.y - 0.12,
+        spot.y - 0.14,
         spot.z,
         sc,
-        sc * lerp(0.76, 1.16, rng()),
-        sc * lerp(0.86, 1.16, rng()),
+        sc * lerp(0.82, 1.26, rng()),
+        sc * lerp(0.88, 1.18, rng()),
         (rng() - 0.5) * 0.1,
         rng() * Math.PI * 2,
         (rng() - 0.5) * 0.1,
-        pickPaletteColor(PALETTES.shrub, rng, 0.055)
+        pickPaletteColor(PALETTES.shrub, rng, 0.06)
       )
     );
-    shrubGrid.insert(spot.x, spot.z, 1.75);
+    shrubGrid.insert(spot.x, spot.z, 1.55);
   }
 
-  // 2D. Perimeter Forest Mossy Boulders (40)
+  // 2D. Perimeter Forest Mossy Boulders (55)
   attempts = 0;
-  while (buckets.boulders.perimeter.length < 40 && attempts < 1100) {
+  while (buckets.boulders.perimeter.length < 55 && attempts < 1400) {
     attempts++;
-    const spot = samplePerimeterSpot(buckets.boulders.perimeter.length < 18, true);
+    const spot = samplePerimeterSpot(buckets.boulders.perimeter.length < 26, true);
     if (!spot) continue;
-    if (boulderGrid.isTooClose(spot.x, spot.z, 3.2)) continue;
+    if (boulderGrid.isTooClose(spot.x, spot.z, 3.0)) continue;
 
-    const sc = lerp(0.75, 1.55, rng());
+    const sc = lerp(0.75, 1.62, rng());
     buckets.boulders.perimeter.push(
       makeEntry(
         'perimeter',
@@ -1595,7 +1627,7 @@ export function createFoliage(scene, options = {}) {
         pickPaletteColor(PALETTES.boulder, rng, 0.04)
       )
     );
-    boulderGrid.insert(spot.x, spot.z, 2.4);
+    boulderGrid.insert(spot.x, spot.z, 2.3);
   }
 
   // =========================================================================
@@ -1733,45 +1765,56 @@ export function createFoliage(scene, options = {}) {
   }
 
   // =========================================================================
-  // ZONE 4: Mask Bare Outer Canal Grass Ramps & Stone Wall Ends (|X| in [132, 238])
-  // Targets: 280 reeds, 70 mossy boulders, 60 bushes, 22 overhanging broadleaves, 8 cedars
+  // ZONE 4: Curved Outer Canal Banks, Wall Ends & Far Canal Bend Disguise (|X| in [132, 260])
+  // Stage 5C: Follows getOuterCanalProfile(x) as the canal gently curves & narrows behind
+  // rocky boulders, shoreline reeds, bushes, overhanging broadleaves, and misty pines.
+  // Targets: 360 reeds, 120 mossy boulders, 110 bushes, 52 overhanging broadleaves, 38 misty cedars
   // =========================================================================
 
-  // Helper: deterministic x distribution that front-loads stone wall ends (|X| ≈ 132–154)
-  // before filling the full outer canal banks out to |X| = 238, ensuring even Low quality masks wall ends!
-  const sampleCanalBankX = (index, wallEndQuota, maxAbsX = 238.0) => {
+  // Helper: front-loads both stone wall ends (132..154) AND far canal bends (202..258)
+  // so every quality tier masks both transitions cleanly.
+  const sampleCanalBankX = (index, wallEndQuota, bendQuota, maxAbsX = 258.0) => {
     const side = index % 2 === 0 ? 1 : -1;
     if (index < wallEndQuota) {
       return side * lerp(132.5, 154.0, rng());
     }
-    return side * lerp(133.5, maxAbsX, rng());
+    if (index < wallEndQuota + bendQuota) {
+      return side * lerp(196.0, maxAbsX, rng());
+    }
+    return side * lerp(134.0, maxAbsX, rng());
   };
 
-  // 4A. Shoreline Reeds (280 clumps hugging BOTH north Z≈43.4–45.6 & south Z≈60.4–62.6 waterlines)
+  // 4A. Shoreline Reeds (360 clumps hugging the straight wall ends AND curved narrowing far banks)
   attempts = 0;
-  while (buckets.reeds.canal.length < 280 && attempts < 2200) {
+  while (buckets.reeds.canal.length < 360 && attempts < 3000) {
     attempts++;
     const idx = buckets.reeds.canal.length;
-    const x = sampleCanalBankX(idx, 96, 238.0);
+    const x = sampleCanalBankX(idx, 96, 110, 256.0);
     const northBank = (idx >> 1) % 2 === 0;
     const absX = Math.abs(x);
+    const prof = getOuterCanalProfile(x);
+    const northEdge = prof.centerZ - prof.halfWidth;
+    const southEdge = prof.centerZ + prof.halfWidth;
 
-    // Inside stone wall ends (132..140.2), hug water edge right in front of masonry wall;
-    // outside stone walls (140.2..238), carpet the sloping shoreline waterline ramp!
     let z;
     let y;
     if (absX <= 140.4) {
       z = northBank ? lerp(44.2, 45.5, rng()) : lerp(60.5, 61.8, rng());
       y = lerp(-0.18, 0.04, rng());
+    } else if (absX >= 232.0 && rng() < 0.45) {
+      // Extra reed clusters right across the narrowing bend exit to break up any straight waterline
+      z = lerp(northEdge - 0.6, southEdge + 0.6, rng());
+      const rawY = getOuterTerrainHeight(x, z);
+      y = clamp(rawY, -0.22, 0.9) - 0.08;
     } else {
-      z = northBank ? lerp(43.2, 45.6, rng()) : lerp(60.4, 62.8, rng());
+      z = northBank ? lerp(northEdge - 0.8, northEdge + 1.5, rng()) : lerp(southEdge - 1.5, southEdge + 0.8, rng());
       const rawY = getOuterTerrainHeight(x, z);
       y = clamp(rawY, -0.22, 1.35) - 0.08;
     }
 
-    if (reedGrid.isTooClose(x, z, 0.95)) continue;
+    if (reedGrid.isTooClose(x, z, 0.9)) continue;
 
-    const sc = lerp(0.78, 1.42, rng());
+    const sc = lerp(0.82, 1.48, rng());
     buckets.reeds.canal.push(
       makeEntry(
         'canal',
@@ -1779,7 +1822,7 @@ export function createFoliage(scene, options = {}) {
         y,
         z,
         sc,
-        sc * lerp(0.85, 1.28, rng()),
+        sc * lerp(0.88, 1.32, rng()),
         sc,
         (rng() - 0.5) * 0.14,
         rng() * Math.PI * 2,
@@ -1787,30 +1830,40 @@ export function createFoliage(scene, options = {}) {
         pickPaletteColor(PALETTES.reed, rng, 0.055)
       )
     );
-    reedGrid.insert(x, z, 0.85);
+    reedGrid.insert(x, z, 0.82);
   }
 
-  // 4B. Canal Bank & Stone Wall-End Mossy Boulders (70)
+  // 4B. Canal Bank, Wall-End & Far-Canal-Bend Mossy Boulders (120)
   attempts = 0;
-  while (buckets.boulders.canal.length < 70 && attempts < 1400) {
+  while (buckets.boulders.canal.length < 120 && attempts < 2400) {
     attempts++;
     const idx = buckets.boulders.canal.length;
-    const x = sampleCanalBankX(idx, 28, 236.0);
+    const x = sampleCanalBankX(idx, 28, 52, 258.0);
     const northBank = (idx >> 1) % 2 === 0;
     const absX = Math.abs(x);
+    const prof = getOuterCanalProfile(x);
+    const northEdge = prof.centerZ - prof.halfWidth;
+    const southEdge = prof.centerZ + prof.halfWidth;
 
-    // Cluster boulders around stone wall ends (135..144) and along bare grass slopes
-    const z = northBank
-      ? absX <= 140.5
-        ? lerp(42.2, 43.3, rng())
-        : lerp(42.6, 44.8, rng())
-      : absX <= 140.5
-        ? lerp(62.7, 63.8, rng())
-        : lerp(61.2, 63.4, rng());
+    let z;
+    if (absX >= 224.0 && rng() < 0.42) {
+      // Rocky boulder outcrops jutting into the far narrowing bend so water appears to curve behind stone
+      z = lerp(northEdge - 1.8, southEdge + 1.8, rng());
+    } else {
+      z = northBank
+        ? absX <= 140.5
+          ? lerp(42.2, 43.3, rng())
+          : lerp(northEdge - 1.6, northEdge + 0.9, rng())
+        : absX <= 140.5
+          ? lerp(62.7, 63.8, rng())
+          : lerp(southEdge - 0.9, southEdge + 1.6, rng());
+    }
 
-    if (boulderGrid.isTooClose(x, z, 1.8)) continue;
-    const y = absX <= 141.0 ? getTerrainHeight(x, northBank ? 43.0 : 63.0) : getOuterTerrainHeight(x, z);
-    const sc = lerp(0.75, 1.65, rng());
+    if (boulderGrid.isTooClose(x, z, 1.65)) continue;
+    const rawY = absX <= 141.0 ? getTerrainHeight(x, northBank ? 43.0 : 63.0) : getOuterTerrainHeight(x, z);
+    const y = Math.max(-0.35, rawY);
+    const isFarBend = absX >= 205.0;
+    const sc = isFarBend ? lerp(1.15, 2.35, rng()) : lerp(0.78, 1.68, rng());
 
     buckets.boulders.canal.push(
       makeEntry(
@@ -1818,71 +1871,90 @@ export function createFoliage(scene, options = {}) {
         x,
         y - 0.24,
         z,
-        sc * lerp(0.95, 1.25, rng()),
-        sc * lerp(0.72, 1.05, rng()),
-        sc * lerp(0.9, 1.18, rng()),
+        sc * lerp(0.95, 1.28, rng()),
+        sc * lerp(0.75, 1.12, rng()),
+        sc * lerp(0.9, 1.2, rng()),
         (rng() - 0.5) * 0.2,
         rng() * Math.PI * 2,
         (rng() - 0.5) * 0.2,
         pickPaletteColor(PALETTES.boulder, rng, 0.05)
       )
     );
-    boulderGrid.insert(x, z, 1.55);
+    boulderGrid.insert(x, z, 1.45);
   }
 
-  // 4C. Canal Bank Low Bushes / Shrubs (60, draping over bare outer grass ramps & wall ends)
+  // 4C. Canal Bank & Far-Bend Low Bushes / Shrubs (110)
   attempts = 0;
-  while (buckets.shrubs.canal.length < 60 && attempts < 1400) {
+  while (buckets.shrubs.canal.length < 110 && attempts < 2400) {
     attempts++;
     const idx = buckets.shrubs.canal.length;
-    const x = sampleCanalBankX(idx, 24, 236.0);
+    const x = sampleCanalBankX(idx, 24, 48, 260.0);
     const northBank = (idx >> 1) % 2 === 0;
     const absX = Math.abs(x);
+    const prof = getOuterCanalProfile(x);
+    const northEdge = prof.centerZ - prof.halfWidth;
+    const southEdge = prof.centerZ + prof.halfWidth;
 
-    const z = northBank
-      ? absX <= 140.5
-        ? lerp(41.2, 43.0, rng())
-        : lerp(41.4, 44.2, rng())
-      : absX <= 140.5
-        ? lerp(63.0, 64.8, rng())
-        : lerp(61.8, 64.6, rng());
+    let z;
+    if (absX >= 234.0 && rng() < 0.45) {
+      z = lerp(northEdge - 2.2, southEdge + 2.2, rng());
+    } else {
+      z = northBank
+        ? absX <= 140.5
+          ? lerp(41.2, 43.0, rng())
+          : lerp(northEdge - 2.8, northEdge + 0.4, rng())
+        : absX <= 140.5
+          ? lerp(63.0, 64.8, rng())
+          : lerp(southEdge - 0.4, southEdge + 2.8, rng());
+    }
 
-    if (shrubGrid.isTooClose(x, z, 2.0)) continue;
-    const y = absX <= 141.0 ? getTerrainHeight(x, northBank ? 42.6 : 63.4) : getOuterTerrainHeight(x, z);
-    const sc = lerp(0.9, 1.62, rng());
+    if (shrubGrid.isTooClose(x, z, 1.85)) continue;
+    const rawY = absX <= 141.0 ? getTerrainHeight(x, northBank ? 42.6 : 63.4) : getOuterTerrainHeight(x, z);
+    if (rawY < -0.15) continue;
+    const sc = absX >= 205.0 ? lerp(1.15, 2.05, rng()) : lerp(0.95, 1.72, rng());
 
     buckets.shrubs.canal.push(
       makeEntry(
         'canal',
         x,
-        y - 0.2,
+        rawY - 0.2,
         z,
         sc,
-        sc * lerp(0.78, 1.12, rng()),
-        sc * lerp(0.9, 1.15, rng()),
+        sc * lerp(0.8, 1.18, rng()),
+        sc * lerp(0.9, 1.16, rng()),
         northBank ? 0.14 : -0.14, // Tilt subtly toward the water
         rng() * Math.PI * 2,
         (rng() - 0.5) * 0.12,
-        pickPaletteColor(PALETTES.shrub, rng, 0.05)
+        pickPaletteColor(PALETTES.shrub, rng, 0.055)
       )
     );
-    shrubGrid.insert(x, z, 1.75);
+    shrubGrid.insert(x, z, 1.65);
   }
 
-  // 4D. Overhanging Bankside Broadleaf Trees (22, leaning softly over the outer canal edges)
+  // 4D. Overhanging Bankside & Far-Bend Broadleaf Trees (52, leaning softly over curved canal edges)
   attempts = 0;
-  while (buckets.broadleaves.canal.length < 22 && attempts < 800) {
+  while (buckets.broadleaves.canal.length < 52 && attempts < 1600) {
     attempts++;
     const idx = buckets.broadleaves.canal.length;
-    const x = sampleCanalBankX(idx, 10, 232.0);
+    const x = sampleCanalBankX(idx, 12, 24, 260.0);
     const northBank = (idx >> 1) % 2 === 0;
-    const z = northBank ? lerp(39.4, 42.4, rng()) : lerp(63.6, 66.6, rng());
+    const absX = Math.abs(x);
+    const prof = getOuterCanalProfile(x);
+    const northEdge = prof.centerZ - prof.halfWidth;
+    const southEdge = prof.centerZ + prof.halfWidth;
 
-    if (treeGrid.isTooClose(x, z, 5.2)) continue;
+    const z =
+      absX >= 238.0 && rng() < 0.45
+        ? lerp(northEdge - 3.5, southEdge + 3.5, rng())
+        : northBank
+          ? lerp(northEdge - 4.6, northEdge - 1.4, rng())
+          : lerp(southEdge + 1.4, southEdge + 4.6, rng());
+
+    if (treeGrid.isTooClose(x, z, 4.2)) continue;
     const y = getGroundSurfaceHeight(x, z);
-    if (y < 0.8) continue;
+    if (y < 0.55) continue;
 
-    const sc = lerp(0.84, 1.24, rng());
+    const sc = absX >= 205.0 ? lerp(1.05, 1.52, rng()) : lerp(0.88, 1.32, rng());
     // Gentle natural lean toward the canal water (+Z for north bank, -Z for south bank)
     const leanX = northBank ? lerp(0.08, 0.17, rng()) : -lerp(0.08, 0.17, rng());
 
@@ -1893,32 +1965,42 @@ export function createFoliage(scene, options = {}) {
         y - 0.36,
         z,
         sc,
-        sc * lerp(0.9, 1.1, rng()),
+        sc * lerp(0.92, 1.15, rng()),
         sc,
         leanX,
         rng() * Math.PI * 2,
         (rng() - 0.5) * 0.06,
-        pickPaletteColor(PALETTES.broadleafCanopy, rng, 0.055),
+        pickPaletteColor(PALETTES.broadleafCanopy, rng, 0.06),
         pickPaletteColor(PALETTES.broadleafTrunk, rng, 0.03)
       )
     );
-    treeGrid.insert(x, z, 4.4);
+    treeGrid.insert(x, z, 3.8);
   }
 
-  // 4E. Riverside Framing Cedars near outer canal banks (8)
+  // 4E. Misty Riverside & Far-Bend Framing Cedars wrapping the curved canal valley exits (38)
   attempts = 0;
-  while (buckets.cedars.canal.length < 8 && attempts < 400) {
+  while (buckets.cedars.canal.length < 38 && attempts < 1400) {
     attempts++;
     const idx = buckets.cedars.canal.length;
-    const x = sampleCanalBankX(idx, 4, 230.0);
+    const x = sampleCanalBankX(idx, 6, 24, 264.0);
     const northBank = (idx >> 1) % 2 === 0;
-    const z = northBank ? lerp(37.5, 40.6, rng()) : lerp(65.4, 68.5, rng());
+    const absX = Math.abs(x);
+    const prof = getOuterCanalProfile(x);
+    const northEdge = prof.centerZ - prof.halfWidth;
+    const southEdge = prof.centerZ + prof.halfWidth;
 
-    if (treeGrid.isTooClose(x, z, 5.4)) continue;
+    const z =
+      absX >= 240.0 && rng() < 0.55
+        ? lerp(northEdge - 4.5, southEdge + 4.5, rng())
+        : northBank
+          ? lerp(northEdge - 6.8, northEdge - 2.6, rng())
+          : lerp(southEdge + 2.6, southEdge + 6.8, rng());
+
+    if (treeGrid.isTooClose(x, z, 4.4)) continue;
     const y = getGroundSurfaceHeight(x, z);
-    if (y < 1.2) continue;
+    if (y < 0.65) continue;
 
-    const sc = lerp(0.92, 1.28, rng());
+    const sc = absX >= 205.0 ? lerp(1.02, 1.56, rng()) : lerp(0.92, 1.32, rng());
     buckets.cedars.canal.push(
       makeEntry(
         'canal',
@@ -1926,16 +2008,16 @@ export function createFoliage(scene, options = {}) {
         y - 0.38,
         z,
         sc,
-        sc * lerp(0.95, 1.18, rng()),
+        sc * lerp(0.96, 1.24, rng()),
         sc,
         (rng() - 0.5) * 0.06,
         rng() * Math.PI * 2,
         (rng() - 0.5) * 0.06,
-        pickPaletteColor(PALETTES.cedarCanopy, rng, 0.04),
+        pickPaletteColor(PALETTES.cedarCanopy, rng, 0.045),
         pickPaletteColor(PALETTES.cedarTrunk, rng, 0.03)
       )
     );
-    treeGrid.insert(x, z, 4.6);
+    treeGrid.insert(x, z, 4.0);
   }
 
   // ---------------------------------------------------------------------------

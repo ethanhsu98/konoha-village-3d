@@ -703,6 +703,27 @@ function buildDistantMountainRidge() {
 }
 
 /**
+ * Evaluates the outer canal centerline Z and half-width beyond the straight village
+ * stone embankments (|x| <= 148 stays strictly straight at Z=53, halfWidth=9.0m).
+ * Beyond |x| > 148, the channel curves gently northward toward the valley foothills
+ * and narrows from 18m down to ~6.8m so the canal flows naturally out of sight
+ * behind rocks, reeds, and misty woodland instead of ending as a squared dead-end.
+ *
+ * @param {number} x
+ * @returns {{ centerZ: number, halfWidth: number, bendT: number }}
+ */
+export function getOuterCanalProfile(x) {
+  const absX = Math.abs(x);
+  if (absX <= 148.0) {
+    return { centerZ: 53.0, halfWidth: 9.0, bendT: 0.0 };
+  }
+  const bendT = clamp((absX - 148.0) / 108.0, 0.0, 1.0);
+  const curveZ = -Math.pow(bendT, 1.48) * 24.0;
+  const halfWidth = lerp(9.0, 3.4, smoothstep(0.0, 1.0, bendT));
+  return { centerZ: 53.0 + curveZ, halfWidth, bendT };
+}
+
+/**
  * Outer low-detail terrain skirt & rolling woodland foothill bowl extending beyond the
  * village ([-360, +360], Z: [-290, +310]) shifted to rich muted woodland moss-green
  * (#4A663E–#395232) to prepare seamless forest-floor ground cover for Stage 5.
@@ -753,9 +774,15 @@ function buildOuterHorizonTerrain() {
       const flushOffset = lerp(-0.22, 0.0, smoothstep(0.0, 4.0, outDist));
       const hillRise = smoothstep(10.0, 165.0, outDist);
 
-      // Natural earthen channel for the horizontal canal continuing smoothly east/west (Z: 44..62)
-      const inCanalBand = smoothBox(z, 44.6, 61.4, 2.2);
-      const canalOuterFade = 1.0 - smoothstep(205.0, 265.0, Math.abs(x));
+      // Natural curving & narrowing earthen channel continuing east/west behind valley foothills
+      const canalProf = getOuterCanalProfile(x);
+      const inCanalBand = smoothBox(
+        z,
+        canalProf.centerZ - canalProf.halfWidth + 0.55,
+        canalProf.centerZ + canalProf.halfWidth - 0.55,
+        2.3
+      );
+      const canalOuterFade = 1.0 - smoothstep(232.0, 272.0, Math.abs(x));
       const canalMask = inCanalBand * canalOuterFade;
 
       // Soft rolling outer woodland hills rising gently into the horizon forest
@@ -765,7 +792,7 @@ function buildOuterHorizonTerrain() {
 
       let y = perimeterY + flushOffset + hillRise * roll * (1.0 - canalMask);
       if (canalMask > 0.001) {
-        const troughY = Math.abs(x) <= 142.0 ? -2.2 : -1.65;
+        const troughY = Math.abs(x) <= 142.0 ? -2.2 : lerp(-1.65, -0.95, canalProf.bendT);
         y = lerp(y, troughY, canalMask);
       }
 
@@ -870,9 +897,9 @@ function buildGroundStrip(name, xMin, xMax, zMin, zMax, segX, segZ, uvRepeatX = 
       tmpColor.lerp(cWoodlandLight, woodlandFactor);
       tmpColor.lerp(cWoodlandDeep, clamp((outerMeadowX * 0.7 + cliffSkirtMoss * 0.65) * finePatch, 0, 0.72));
 
-      // Organic dirt/moss edge darkening along cobblestone avenue borders (especially south bank grass edge)
+      // Organic dirt/moss edge darkening along cobblestone avenue borders (stopping cleanly at south bridgehead apron)
       const aveEdgeDist = Math.abs(Math.abs(x) - 4.55);
-      const onAveZ = (z >= -8.0 && z <= 43.5) || (z >= 62.5 && z <= 95.5);
+      const onAveZ = (z >= -8.0 && z <= 43.5) || (z >= 62.5 && z <= 71.8);
       if (onAveZ && !onRoad && aveEdgeDist < 2.6) {
         const edgeJitter = (finePatch - 0.5) * 0.85;
         const borderMask = (1.0 - smoothstep(0.0, 2.2, Math.max(0, aveEdgeDist + edgeJitter))) * 0.56;
@@ -966,6 +993,114 @@ function buildRoadRibbonGeometry(xMin, xMax, zMin, zMax, segX, segZ, repeatX, re
   return geo;
 }
 
+/**
+ * Generates an organic edge- and tail-feathered alpha map for winding packed-dirt
+ * woodland footpaths so edges blend softly into grass/earth and far ends vanish
+ * naturally into flanking trees and shrubs (zero harsh rectangle cut-offs).
+ */
+function makeFootpathAlphaMap(width = 128, height = 256) {
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  const img = ctx.createImageData(width, height);
+  const d = img.data;
+
+  for (let iy = 0; iy < height; iy++) {
+    const v = iy / (height - 1); // 0 = bridgehead cobblestone overlap, 1 = wooded trail fade-out
+    // Gentle feather-in over first 10% (blending smoothly over cobblestone apron end)
+    // and gradual organic fade-out from 58% -> 100% into woodland grass
+    const startFade = smoothstep(0.0, 0.11, v);
+    const endFade = 1.0 - smoothstep(0.56, 1.0, v);
+
+    for (let ix = 0; ix < width; ix++) {
+      const u = ix / (width - 1);
+      const edgeDist = Math.abs(u - 0.5) * 2.0; // 0 at center, 1 at side edge
+      const wobble = (fbm2D(u * 6.5 + 1.3, v * 14.0 - 2.1, 3) - 0.5) * 0.24;
+      const sideFade = 1.0 - smoothstep(0.56 + wobble, 0.96 + wobble * 0.35, edgeDist);
+      const grain = 0.88 + 0.12 * noise2D(u * 18.0, v * 28.0);
+      const a = clamp(startFade * endFade * sideFade * grain, 0, 1);
+
+      const idx = (iy * width + ix) * 4;
+      const val = Math.round(a * 255);
+      d[idx] = val;
+      d[idx + 1] = val;
+      d[idx + 2] = val;
+      d[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * Builds a gently winding, tapering terrain-hugging packed-dirt woodland footpath
+ * BufferGeometry with [0..1] UVs for the organic feathered alphaMap.
+ */
+function buildWindingFootpathGeometry(opts) {
+  const {
+    startX,
+    startZ,
+    endZ,
+    startHalfW,
+    endHalfW,
+    curveAmp,
+    curveFreq,
+    curveDrift,
+    segX = 6,
+    segZ = 34,
+  } = opts;
+
+  const cols = segX + 1;
+  const rows = segZ + 1;
+  const positions = new Float32Array(cols * rows * 3);
+  const uvs = new Float32Array(cols * rows * 2);
+  const indices = [];
+
+  for (let iz = 0; iz <= segZ; iz++) {
+    const v = iz / segZ;
+    const z = lerp(startZ, endZ, v);
+    // Start aligned cleanly with the bridgehead apron, then meander organically into the woods
+    const meanderEnv = smoothstep(0.08, 0.42, v);
+    const centerX = startX + (Math.sin(v * Math.PI * curveFreq) * curveAmp + v * v * curveDrift) * meanderEnv;
+    const halfW = lerp(startHalfW, endHalfW, smoothstep(0.0, 0.95, v));
+
+    for (let ix = 0; ix <= segX; ix++) {
+      const u = ix / segX;
+      const x = centerX + (u - 0.5) * 2.0 * halfW;
+      const y = getTerrainHeight(x, z) + 0.055;
+      const vi = iz * cols + ix;
+      positions[vi * 3] = x;
+      positions[vi * 3 + 1] = y;
+      positions[vi * 3 + 2] = z;
+      uvs[vi * 2] = u;
+      uvs[vi * 2 + 1] = v;
+    }
+  }
+
+  for (let iz = 0; iz < segZ; iz++) {
+    for (let ix = 0; ix < segX; ix++) {
+      const a = iz * cols + ix;
+      const b = a + 1;
+      const c = (iz + 1) * cols + ix + 1;
+      const d = (iz + 1) * cols + ix;
+      indices.push(a, d, b, b, d, c);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
 function buildRoadsAndPlaza() {
   const group = new THREE.Group();
   group.name = 'RoadsAndPlaza';
@@ -991,7 +1126,8 @@ function buildRoadsAndPlaza() {
   plazaDisc.name = 'CentralPlaza';
   group.add(plazaDisc);
 
-  // Merge all 9 cobblestone road ribbons into 1 single draw call backed by Stage 4A/5B `cobblestone_01` PBR maps
+  // Merge all 9 cobblestone road ribbons into 1 single draw call backed by Stage 4A/5B `cobblestone_01` PBR maps.
+  // Stage 5C: Keep south-bank paved aprons tidy (~8-10m past each bridgehead) so no abrupt pale rectangles cut into grass.
   const roadMat = createPBRMaterial('cobblestone_01', {
     color: '#A9A093',
     roughness: 0.88,
@@ -1007,12 +1143,12 @@ function buildRoadsAndPlaza() {
   const batcher = new GeometryBatcher();
   const ribbons = [
     [-4.5, 4.5, -8.0, 44.0, 4, 48, 5.0, 26.0],        // MainAvenueNorth (~2x denser stones)
-    [-4.5, 4.5, 62.0, 95.0, 4, 24, 5.0, 16.4],        // MainAvenueSouth (~2x denser stones)
+    [-4.5, 4.5, 62.0, 71.8, 4, 8, 5.0, 4.9],          // MainAvenueSouth (~9.8m bridgehead apron)
     [-96.0, 96.0, 10.0, 16.0, 64, 3, 96.0, 3.2],      // CrossStreet
     [-60.75, -55.25, -14.0, 44.0, 2, 36, 3.2, 29.0],  // WestConnectorNorth
-    [-60.75, -55.25, 62.0, 90.0, 2, 16, 3.2, 14.0],   // WestConnectorSouth
+    [-60.75, -55.25, 62.0, 70.2, 2, 6, 3.2, 4.1],     // WestConnectorSouth (~8.2m bridgehead apron)
     [59.25, 64.75, -14.0, 44.0, 2, 36, 3.2, 29.0],    // EastConnectorNorth
-    [59.25, 64.75, 62.0, 90.0, 2, 16, 3.2, 14.0],     // EastConnectorSouth
+    [59.25, 64.75, 62.0, 70.2, 2, 6, 3.2, 4.1],       // EastConnectorSouth (~8.2m bridgehead apron)
     [-115, 115, 41.4, 44.0, 40, 2, 112.0, 1.6],       // CanalPromenadeNorth
     [-115, 115, 62.0, 64.6, 40, 2, 112.0, 1.6],       // CanalPromenadeSouth
   ];
@@ -1024,6 +1160,43 @@ function buildRoadsAndPlaza() {
   }
 
   group.add(batcher.buildGroup('MergedRoads'));
+
+  // Stage 5C: 3 winding packed-dirt woodland footpaths (1 merged draw call) tapering smoothly
+  // from each south bridgehead apron into flanking woodland trees and shrubs.
+  const footpathAlpha = makeFootpathAlphaMap(128, 256);
+  const footpathMat = createPBRMaterial('ground_soil', {
+    color: '#887A62',
+    alphaMap: footpathAlpha,
+    transparent: true,
+    opacity: 0.94,
+    depthWrite: false,
+    roughness: 0.95,
+    metalness: 0.0,
+    repeat: [2, 8],
+    normalScale: 0.62,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+  });
+  footpathMat.name = 'WoodlandFootpathsMat';
+
+  const footpathBatcher = new GeometryBatcher();
+  const footpathSpecs = [
+    // Main avenue continuation: meanders gently southward & narrows into the central approach corridor
+    { startX: 0.0, startZ: 69.6, endZ: 104.0, startHalfW: 4.5, endHalfW: 1.5, curveAmp: 2.2, curveFreq: 1.35, curveDrift: -1.6 },
+    // West side-bridge continuation: curves organically southwest into the dense western forest
+    { startX: -58.0, startZ: 68.2, endZ: 96.5, startHalfW: 2.75, endHalfW: 0.95, curveAmp: -3.2, curveFreq: 1.15, curveDrift: -6.2 },
+    // East side-bridge continuation: curves organically southeast into the dense eastern forest
+    { startX: 62.0, startZ: 68.2, endZ: 96.5, startHalfW: 2.75, endHalfW: 0.95, curveAmp: 3.1, curveFreq: 1.2, curveDrift: 6.0 },
+  ];
+
+  for (const spec of footpathSpecs) {
+    const fGeo = buildWindingFootpathGeometry(spec);
+    footpathBatcher.add(fGeo, footpathMat, { castShadow: false, receiveShadow: true, name: 'WoodlandFootpaths' });
+    fGeo.dispose();
+  }
+  group.add(footpathBatcher.buildGroup('MergedWoodlandFootpaths'));
+
   return group;
 }
 
@@ -1070,13 +1243,24 @@ function buildCanalStructure() {
 
   canalGroup.add(batcher.buildGroup('CanalEmbankments'));
 
-  // Deep canal bed floor at Y = -1.4m (#264744) extending across outer valley
+  // Deep canal bed floor at Y = -1.4m (#264744) following the gentle outer curve beyond |x| > 148
   const bedMat = new THREE.MeshStandardMaterial({
     color: '#264744',
     roughness: 0.96,
     metalness: 0.0,
   });
-  const bed = new THREE.Mesh(new THREE.PlaneGeometry(490, 19.0), bedMat);
+  const bedGeo = new THREE.PlaneGeometry(516, 19.0, 84, 4);
+  const bedPos = bedGeo.attributes.position;
+  for (let i = 0; i < bedPos.count; i++) {
+    const vx = bedPos.getX(i);
+    const vy = bedPos.getY(i);
+    const prof = getOuterCanalProfile(vx);
+    const widthScale = prof.halfWidth / 9.0;
+    const zOffset = prof.centerZ - 53.0;
+    bedPos.setY(i, vy * widthScale - zOffset);
+  }
+  bedGeo.computeVertexNormals();
+  const bed = new THREE.Mesh(bedGeo, bedMat);
   bed.rotation.x = -Math.PI / 2;
   bed.position.set(0, STAGE_ANCHORS.canal.bedY, 53);
   canalGroup.add(bed);

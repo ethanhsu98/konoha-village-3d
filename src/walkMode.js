@@ -341,6 +341,7 @@ export class WalkModeController {
     // Input states
     this._keys = new Set();
     this._lookPointerId = null;
+    this._lookInitialized = false;
     this._lastLookX = 0;
     this._lastLookY = 0;
     this._joyPointerId = null;
@@ -368,6 +369,7 @@ export class WalkModeController {
     this._onJoyPointerMove = this._handleJoyPointerMove.bind(this);
     this._onJoyPointerUp = this._handleJoyPointerUp.bind(this);
     this._onExitBtnClick = this._handleExitBtnClick.bind(this);
+    this._onOverlayPointerStop = (e) => e.stopPropagation();
     this._onControlsStart = this._handleControlsStart.bind(this);
 
     this._createOverlayUI();
@@ -653,6 +655,8 @@ export class WalkModeController {
       window.removeEventListener('pointermove', this._onJoyPointerMove);
       window.removeEventListener('pointerup', this._onJoyPointerUp);
       window.removeEventListener('pointercancel', this._onJoyPointerUp);
+      window.removeEventListener('pointerup', this._onCanvasPointerUp);
+      window.removeEventListener('pointercancel', this._onCanvasPointerUp);
     }
 
     if (typeof document !== 'undefined') {
@@ -687,6 +691,7 @@ export class WalkModeController {
     }
 
     if (this._pillEl) {
+      this._pillEl.removeEventListener('pointerdown', this._onOverlayPointerStop);
       this._pillEl.remove();
       this._pillEl = null;
     }
@@ -1075,11 +1080,19 @@ export class WalkModeController {
     if (this._exitBtnEl) {
       this._exitBtnEl.addEventListener('click', this._onExitBtnClick);
     }
+    if (this._pillEl) {
+      this._pillEl.addEventListener('pointerdown', this._onOverlayPointerStop);
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('pointerup', this._onCanvasPointerUp);
+      window.addEventListener('pointercancel', this._onCanvasPointerUp);
+    }
   }
 
   _clearInputState() {
     this._keys.clear();
     this._lookPointerId = null;
+    this._lookInitialized = false;
     this._resetJoystickVisual();
   }
 
@@ -1151,18 +1164,51 @@ export class WalkModeController {
   _handleWindowBlur() {
     this._keys.clear();
     this._lookPointerId = null;
+    this._lookInitialized = false;
     this._resetJoystickVisual();
+  }
+
+  _isUIOrJoystickTouch(e) {
+    // Reject any touch/pointer originating on HUD controls, buttons, Walk pill, or virtual joystick
+    const target = e.target;
+    if (target && target !== this.domElement) {
+      if (
+        typeof target.closest === 'function' &&
+        target.closest('#hud-container, #walk-mode-pill, #walk-joystick, #perf-stats, button, input, label, a')
+      ) {
+        return true;
+      }
+      return true;
+    }
+    // Also reject touch points landing inside the virtual joystick ring (with 14px safety cushion)
+    if (e.pointerType === 'touch' && this._joystickEl && this._joystickEl.classList.contains('is-active')) {
+      const rect = this._joystickEl.getBoundingClientRect();
+      const pad = 14;
+      if (
+        e.clientX >= rect.left - pad &&
+        e.clientX <= rect.right + pad &&
+        e.clientY >= rect.top - pad &&
+        e.clientY <= rect.bottom + pad
+      ) {
+        return true;
+      }
+    }
+    return false;
   }
 
   _handleCanvasPointerDown(e) {
     if (!this._active) return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     if (typeof document !== 'undefined' && document.pointerLockElement === this.domElement) return;
+    // Never hijack the active joystick pointer or any UI/HUD touch
+    if (this._joyPointerId !== null && e.pointerId === this._joyPointerId) return;
+    if (this._isUIOrJoystickTouch(e)) return;
     if (this._lookPointerId !== null) return;
 
     this._lookPointerId = e.pointerId;
     this._lastLookX = e.clientX;
     this._lastLookY = e.clientY;
+    this._lookInitialized = true;
 
     try {
       this.domElement.setPointerCapture(e.pointerId);
@@ -1172,12 +1218,23 @@ export class WalkModeController {
   }
 
   _handleCanvasPointerMove(e) {
-    if (!this._active || this._lookPointerId !== e.pointerId) return;
+    if (!this._active || !this._lookInitialized) return;
+    if (this._lookPointerId === null || this._lookPointerId !== e.pointerId) return;
+    if (this._joyPointerId !== null && e.pointerId === this._joyPointerId) return;
 
-    const dx = e.clientX - this._lastLookX;
-    const dy = e.clientY - this._lastLookY;
+    const rawDx = e.clientX - this._lastLookX;
+    const rawDy = e.clientY - this._lastLookY;
     this._lastLookX = e.clientX;
     this._lastLookY = e.clientY;
+
+    // Guard against multi-touch pointer jump glitches when releasing joystick or tapping HUD
+    if (e.pointerType === 'touch' && Math.hypot(rawDx, rawDy) > 140) {
+      return;
+    }
+
+    const MAX_LOOK_DELTA_PX = 48;
+    const dx = clamp(rawDx, -MAX_LOOK_DELTA_PX, MAX_LOOK_DELTA_PX);
+    const dy = clamp(rawDy, -MAX_LOOK_DELTA_PX, MAX_LOOK_DELTA_PX);
 
     const sens = e.pointerType === 'touch' ? 0.0044 : 0.0032;
     this._yaw -= dx * sens;
@@ -1185,8 +1242,9 @@ export class WalkModeController {
   }
 
   _handleCanvasPointerUp(e) {
-    if (this._lookPointerId !== e.pointerId) return;
+    if (this._lookPointerId === null || this._lookPointerId !== e.pointerId) return;
     this._lookPointerId = null;
+    this._lookInitialized = false;
     if (this.domElement) {
       try {
         if (this.domElement.hasPointerCapture(e.pointerId)) {
